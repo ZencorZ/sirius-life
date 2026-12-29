@@ -1,3 +1,4 @@
+import { decide } from "./journal";
 import type { FastifyInstance } from "fastify";
 import type { Database } from "./database";
 import { identity } from "./auth";
@@ -21,6 +22,12 @@ export function access(app: FastifyInstance, db: Database) {
               [owner],
             )
           ).rows,
+          journal: (
+            await db.query(
+              "SELECT p.id,p.target_type,g.client,coalesce(e.title,left(e.body,80)) AS title,e.day::text,e.version FROM journal_proposals p JOIN journal_entries e ON e.id=p.entry_id AND e.owner_id=p.owner_id AND e.version=p.version JOIN mcp_grants g ON g.id=p.grant_id AND g.owner_id=p.owner_id WHERE p.owner_id=$1 AND p.decision IS NULL AND p.expires>now() AND g.revoked IS NULL AND g.expires>now()",
+              [owner],
+            )
+          ).rows,
           proposals: (
             await db.query(
               "SELECT p.id,t.title,t.day,t.version,g.client,p.expires FROM mcp_proposals p JOIN mcp_grants g ON g.id=p.grant_id JOIN tasks t ON t.id=p.task_id AND t.owner_id=g.owner_id AND t.version=p.version WHERE g.owner_id=$1 AND g.revoked IS NULL AND g.expires>now() AND p.expires>now() AND p.decision IS NULL",
@@ -31,6 +38,7 @@ export function access(app: FastifyInstance, db: Database) {
       const input = z
         .strictObject({
           action: z.enum(["approve", "reject", "revoke"]),
+          target: z.enum(["task", "journal"]).optional(),
           id: z.string().min(1).max(200),
         })
         .safeParse(req.body);
@@ -54,6 +62,8 @@ export function access(app: FastifyInstance, db: Database) {
           return true;
         }
         if (!z.uuid().safeParse(id).success) return false;
+        if (input.data.target === "journal")
+          return decide(tx, owner, id, action);
         const p = (
           await tx.query<{
             client: string;

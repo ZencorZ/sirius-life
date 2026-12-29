@@ -2,7 +2,9 @@ import React, { useState } from "react";
 import { csrf } from "./data";
 type Access = {
   grants: { id: string; client: string; scopes: string[]; expires: string }[];
+  journal: Access["proposals"];
   proposals: {
+    target_type?: string;
     id: string;
     client: string;
     title: string;
@@ -20,7 +22,7 @@ export function AccessPanel({
   const [data, set] = useState<Access>(),
     [busy, wait] = useState(false),
     [error, fail] = useState(false);
-  async function load(action?: string, id?: string) {
+  async function load(action?: string, id?: string, target?: string) {
     wait(true);
     fail(false);
     try {
@@ -33,7 +35,7 @@ export function AccessPanel({
             "x-csrf-token": await csrf(),
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ action, id }),
+          body: JSON.stringify({ action, id, target }),
         });
         if (!result.ok) throw Error();
         if (action === "approve") onChange();
@@ -78,29 +80,41 @@ export function AccessPanel({
             </button>
           </div>
         ))}
-        {data?.proposals.map((p) => (
-          <div key={p.id}>
-            <h2>Запрос на удаление от {p.client}</h2>
-            <p>
-              {p.title} · {p.day} · версия {p.version}
-            </p>
-            <p>Задача и факт выполнения будут удалены безвозвратно.</p>
-            <button
-              disabled={busy}
-              onClick={() => {
-                if (
-                  confirm("Удалить задачу «" + p.title + "» и факт выполнения?")
-                )
-                  load("approve", p.id);
-              }}
-            >
-              Подтвердить удаление
-            </button>
-            <button disabled={busy} onClick={() => load("reject", p.id)}>
-              Отклонить
-            </button>
-          </div>
-        ))}
+        {data &&
+          [...data.proposals, ...data.journal].map((p) => (
+            <div key={p.id}>
+              <h2>Запрос на удаление от {p.client}</h2>
+              <p>
+                {p.title} · {p.day} · версия {p.version}
+              </p>
+              <p>
+                {p.target_type === "journal"
+                  ? "Запись дневника будет удалена безвозвратно. Отметка дня сохранится."
+                  : "Задача и факт выполнения будут удалены безвозвратно."}
+              </p>
+              <button
+                disabled={busy}
+                onClick={() => {
+                  if (
+                    confirm(
+                      p.target_type === "journal"
+                        ? "Удалить запись дневника «" + p.title + "»?"
+                        : "Удалить задачу «" + p.title + "» и факт выполнения?",
+                    )
+                  )
+                    load("approve", p.id, p.target_type);
+                }}
+              >
+                Подтвердить удаление
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => load("reject", p.id, p.target_type)}
+              >
+                Отклонить
+              </button>
+            </div>
+          ))}
       </section>
     </details>
   );

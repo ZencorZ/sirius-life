@@ -8,6 +8,7 @@
     "contracts"
   ],
   "scripts": {
+"test:journal":"tsx --test api/journal.test.ts",
     "dev:mcp": "tsx api/main.ts --postgres --mcp",
     "test:mcp:pg": "tsx api/mcp.test.ts",
     "migrate:pg": "tsx api/migrate.ts",

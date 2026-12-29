@@ -9,14 +9,15 @@ import { fixture } from "./fixture";
 import { invites } from "./accounts";
 import { secret, digest } from "./tokens";
 import { start } from "./start";
-import { launch, client, callback } from "./oauth";
+import { launch, client } from "./oauth";
 import { scopes } from "./task-service";
 import { localDay } from "@life/contracts";
+const callback = "http://localhost:55723/callback";
 const fixtureDb = await fixture(),
   db = fixtureDb.open();
 const codes = await invites(fixtureDb.open(), 2);
 const { app, url } = await start(0, db);
-const { issuer, resource, close } = await launch(db, app, 5184);
+const { issuer, resource, close } = await launch(db, app, 55722, 55723);
 const browser = await chromium.launch({ channel: "msedge" });
 const receiver = createServer((req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -24,7 +25,7 @@ const receiver = createServer((req, res) => {
   res.end("OAuth callback");
 });
 await new Promise<void>((resolve, reject) =>
-  receiver.once("error", reject).listen(5190, "127.0.0.1", resolve),
+  receiver.once("error", reject).listen(55723, "127.0.0.1", resolve),
 );
 const clients: Client[] = [];
 const key = () => crypto.randomUUID();
@@ -115,7 +116,10 @@ try {
       }),
     );
     const call = async (name: string, args: Record<string, unknown>) => {
-      const r = await sdk.callTool({ name: "tasks_" + name, arguments: args });
+      const r = await sdk.callTool({
+        name: name.startsWith("journal_") ? name : "tasks_" + name,
+        arguments: args,
+      });
       assert.ok(!JSON.stringify(r).includes(token));
       return {
         ...r,
@@ -253,6 +257,103 @@ try {
     return proposal;
   };
   console.log("proposals");
+
+  const js = "journal:read journal:write journal:delete:propose";
+  const jr = await login("journal:read"),
+    jw = await login("journal:write"),
+    j = await login(js),
+    jb = await login(js, other);
+  assert.equal((await j.sdk.listTools()).tools.length, 6);
+  assert.equal((await jr.sdk.listTools()).tools.length, 2);
+  assert.equal((await jw.sdk.listTools()).tools.length, 3);
+  const note = {
+    day: input.day,
+    text: "Private synthetic diary",
+    key: key(),
+    mark: { mood: 4, moodVersion: 0 },
+  };
+  await forbidden(call, "journal_list", {});
+  await forbidden(jr.call, "journal_create", note);
+  await forbidden(jw.call, "journal_list", {});
+  await forbidden(j.call, "list", {});
+  const first = await jw.call("journal_create", note);
+  const eid = first.structuredContent?.id;
+  assert.ok(eid);
+  assert.equal(
+    (await jw.call("journal_create", note)).structuredContent?.id,
+    eid,
+  );
+  assert.equal(
+    (await jr.call("journal_get", { id: eid })).structuredContent?.time,
+    null,
+  );
+  await forbidden(jb.call, "journal_get", { id: eid });
+  await forbidden(jb.call, "journal_edit", {
+    id: eid,
+    version: 1,
+    key: key(),
+    text: "wrong",
+  });
+  await forbidden(j.call, "journal_delete", {
+    id: eid,
+    version: 1,
+    key: key(),
+  });
+  await click("Дневник");
+  await p.getByText(note.text).click();
+  const text = p.getByLabel("Текст записи");
+  await text.fill("Browser draft");
+  assert.equal(
+    (
+      await j.call("journal_edit", {
+        id: eid,
+        version: 1,
+        key: key(),
+        text: "Remote diary",
+      })
+    ).structuredContent?.version,
+    2,
+  );
+  await click("Сохранить запись");
+  await p.getByText("Применить мой черновик").waitFor();
+  assert.equal(await text.inputValue(), "Browser draft");
+  await click("Применить мой черновик");
+  await p.getByText("Browser draft", { exact: true }).waitFor();
+  assert.equal(
+    (await jr.call("journal_get", { id: eid })).structuredContent?.text,
+    "Browser draft",
+  );
+  assert.equal(
+    (
+      await j.call("journal_mood", {
+        day: input.day,
+        mood: 1,
+        moodVersion: 1,
+        key: key(),
+      })
+    ).structuredContent?.moodVersion,
+    2,
+  );
+  await p
+    .locator(".note .stamp")
+    .getByText("Грустно", { exact: true })
+    .first()
+    .waitFor({ timeout: 15000 });
+  const del = { id: eid, version: 3, key: key() };
+  await forbidden(jw.call, "journal_propose_delete", del);
+  assert.ok(
+    (await j.call("journal_propose_delete", del)).structuredContent?.proposal,
+  );
+  assert.equal(
+    (await jr.call("journal_get", { id: eid })).structuredContent?.version,
+    3,
+  );
+  await p.getByText("Доступ MCP").click();
+  await p.getByText("Подтвердить удаление").waitFor();
+  p.once("dialog", (d) => d.accept());
+  await click("Подтвердить удаление");
+  await p.getByText("Подтвердить удаление").waitFor({ state: "hidden" });
+  await forbidden(j.call, "journal_get", { id: eid });
   const stale = await proposal(4);
   assert.equal(await approve(page, stale), 409);
   assert.equal(
@@ -300,7 +401,7 @@ try {
   ).structuredContent?.proposal;
   assert.ok(pending);
   const grants = p.getByRole("button", { name: "Отозвать доступ" });
-  for (let count = 4; count > 0; count--) {
+  for (let count = 7; count > 0; count--) {
     await grants.first().click();
     await p.waitForFunction(
       (n) =>
@@ -312,11 +413,14 @@ try {
   }
   assert.equal((await fetch(resource, { headers })).status, 401);
   assert.equal(await approve(p, pending), 409);
+  assert.equal((await fetch(resource, { headers: j.headers })).status, 401);
   await db.query("update mcp_grants set expires=now()");
   assert.equal((await fetch(resource, { headers: b.headers })).status, 401);
   const log = JSON.stringify((await db.query("select * from mcp_audit")).rows);
   assert.ok(
     log.includes("approve") &&
+      !log.includes(note.text) &&
+      !log.includes("Browser draft") &&
       !log.includes("Changed") &&
       !log.includes("MCP sample"),
   );
