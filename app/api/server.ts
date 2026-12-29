@@ -1,13 +1,19 @@
 import Fastify from "fastify";
-import { readFile } from "node:fs/promises";
-import { PGlite } from "@electric-sql/pglite";
+import { embedded, type Database } from "./database";
+import { migrate } from "./migrations";
 import { z } from "zod";
 import { command } from "@life/contracts";
 import { list, execute } from "./domain";
-export async function server(path?: string) {
+export async function server(path?: string | Database) {
   if (process.env.NODE_ENV === "production") throw Error("Dev only");
-  const db = new PGlite(path);
-  await db.exec(await readFile(new URL("001.sql", import.meta.url), "utf8"));
+  const db = typeof path === "object" ? path : embedded(path);
+
+  try {
+    await migrate(db, typeof path === "object");
+  } catch (error) {
+    await db.close();
+    throw error;
+  }
   const app = Fastify({ bodyLimit: 8192 });
   app.addHook("onClose", async () => db.close());
   app.addHook("onRequest", async (req, res) => {

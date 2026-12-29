@@ -1,15 +1,20 @@
 import { randomUUID } from "node:crypto";
-import type { PGlite } from "@electric-sql/pglite";
+import type { Database } from "./database";
 import type { Task, Command } from "@life/contracts";
-export const list = (db: PGlite, owner: string) =>
+export const list = (db: Database, owner: string) =>
   db
     .query<Task>(
       "SELECT id,title,day::text,show_on_calendar,version,completed_at FROM tasks LEFT JOIN completions USING(owner_id,id) WHERE owner_id=$1 ORDER BY day,id",
       [owner],
     )
     .then((r) => r.rows);
-export function execute(db: PGlite, owner: string, key: string, c: Command) {
+export function execute(db: Database, owner: string, key: string, c: Command) {
   return db.transaction(async (tx) => {
+    // Serialize retries before reading receipts. UUID casts normalize case.
+    await tx.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text || $2::uuid::text,0))",
+      [owner, key],
+    );
     const receipt = await tx.query<{
       matches: boolean;
       result: { id: string };

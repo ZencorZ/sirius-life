@@ -8,6 +8,10 @@
     "contracts"
   ],
   "scripts": {
+    "migrate:pg": "tsx api/migrate.ts",
+    "dev:pg": "tsx api/main.ts --postgres",
+    "test:pg": "tsx --test api/postgres.test.ts",
+    "e2e:pg": "tsx web/e2e.ts --postgres",
     "dev": "tsx api/main.ts",
     "build": "tsc && vite build web",
     "test": "tsx --test api/test.ts",
