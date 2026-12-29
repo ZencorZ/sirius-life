@@ -1,10 +1,10 @@
 import { z } from "zod";
-const fields = {
+export const fields = {
   title: z.string().trim().min(1).max(160),
   day: z.iso.date().refine((s) => s > "0000-12-31"),
   show_on_calendar: z.boolean(),
 };
-const current = { id: z.uuid(), version: z.int().positive() };
+export const current = { id: z.uuid(), version: z.int().positive() };
 export const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("create"), ...fields }),
   z.strictObject({ action: z.literal("edit"), ...current, ...fields }),

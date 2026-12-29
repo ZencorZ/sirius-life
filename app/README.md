@@ -1,4 +1,6 @@
-# Sirius Life · v0.1
+# Sirius Life · локальная разработка
+
+[Задачи через MCP v0.2 — запуск и проверка](MCP.md). Для MCP нужен PostgreSQL.
 
 Локальная разработка на Windows x64. Из app/ в PowerShell:
 

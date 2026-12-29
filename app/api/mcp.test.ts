@@ -1,0 +1,333 @@
+import { createServer } from "node:http";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { fixture } from "./fixture";
+import { invites } from "./accounts";
+import { secret, digest } from "./tokens";
+import { start } from "./start";
+import { launch, client, callback } from "./oauth";
+import { scopes } from "./task-service";
+import { localDay } from "@life/contracts";
+const fixtureDb = await fixture(),
+  db = fixtureDb.open();
+const codes = await invites(fixtureDb.open(), 2);
+const { app, url } = await start(0, db);
+const { issuer, resource, close } = await launch(db, app, 5184);
+const browser = await chromium.launch({ channel: "msedge" });
+const receiver = createServer((req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Content-Type", "text/plain");
+  res.end("OAuth callback");
+});
+await new Promise<void>((resolve, reject) =>
+  receiver.once("error", reject).listen(5190, "127.0.0.1", resolve),
+);
+const clients: Client[] = [];
+const key = () => crypto.randomUUID();
+try {
+  const p = await (await browser.newContext()).newPage();
+  p.setDefaultTimeout(5000);
+  const click = (name: string) =>
+    p.getByRole("button", { name, exact: true }).click();
+  await p.goto(url);
+  await p.getByText("По приглашению").click();
+  await p.getByLabel("Код приглашения").fill(codes.pop()!);
+  await p.getByLabel("Логин").fill("alpha");
+  await p.getByLabel("Пароль", { exact: true }).fill(secret());
+  await click("Создать аккаунт");
+  await p.getByText("alpha · Сеансы").waitFor();
+  const meta = await fetch(
+    issuer + "/.well-known/oauth-protected-resource/mcp",
+  ).then((r) => r.json());
+  assert.equal(meta.resource, resource);
+  const config = await fetch(issuer + "/.well-known/openid-configuration").then(
+    (r) => r.json(),
+  );
+  assert.ok(config.code_challenge_methods_supported.includes("S256"));
+  async function login(scope: string, context = p.context(), readOnly = false) {
+    const page = await context.newPage();
+    page.setDefaultTimeout(3000);
+    const verifier = secret(),
+      state = secret();
+    const params = new URLSearchParams({
+      response_type: "code",
+      client_id: client,
+      redirect_uri: callback,
+      scope,
+      resource,
+      state,
+      code_challenge: Buffer.from(digest(verifier), "hex").toString(
+        "base64url",
+      ),
+      code_challenge_method: "S256",
+    });
+
+    await page.goto(config.authorization_endpoint + "?" + params);
+    if (readOnly) {
+      await page.getByLabel("Создание и изменение задач").uncheck();
+      await page
+        .getByLabel("Предложения удаления с подтверждением в приложении")
+        .uncheck();
+    }
+    await page.getByText("Разрешить", { exact: true }).click();
+    await page.waitForURL(callback + "**").catch(() => {
+      throw Error(
+        "Callback failed " + new URL(page.url()).pathname.split("/")[1],
+      );
+    });
+    const result = new URL(page.url()).searchParams;
+    assert.ok(
+      result.get("state") === state &&
+        result.get("code") &&
+        result.get("iss") === issuer,
+    );
+    await page.close();
+    const exchange = (target: string, proof: string) =>
+      fetch(config.token_endpoint, {
+        method: "POST",
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: client,
+          redirect_uri: callback,
+          code: result.get("code")!,
+          code_verifier: proof,
+          resource: target,
+        }),
+      });
+    assert.equal((await exchange(issuer + "/bad", verifier)).status, 400);
+    if (scope === scopes[0]) {
+      assert.equal((await exchange(resource, secret())).status, 400);
+      throw Error("verifier rejected");
+    }
+    const response = await exchange(resource, verifier);
+    const { access_token: token } = await response.json();
+    assert.ok(token);
+    const sdk = new Client({ name: "life-local", version: "1.0" });
+    clients.push(sdk);
+    const headers = { Authorization: "Bearer " + token };
+    await sdk.connect(
+      new StreamableHTTPClientTransport(new URL(resource), {
+        requestInit: { headers },
+      }),
+    );
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const r = await sdk.callTool({ name: "tasks_" + name, arguments: args });
+      assert.ok(!JSON.stringify(r).includes(token));
+      return {
+        ...r,
+        structuredContent: r.structuredContent as
+          Record<string, unknown> | undefined,
+      };
+    };
+    return { sdk, call, headers };
+  }
+  assert.equal((await fetch(resource)).status, 401);
+  assert.equal(
+    (await fetch(resource, { headers: { Origin: "https://example.invalid" } }))
+      .status,
+    403,
+  );
+  assert.equal(
+    (
+      await fetch(resource, {
+        headers: { Authorization: "Bearer " + secret() },
+      })
+    ).status,
+    401,
+  );
+  await assert.rejects(login(scopes[0]), /verifier rejected/);
+  const { sdk, call, headers } = await login(scopes.join(" "));
+  assert.equal((await sdk.listTools()).tools.length, 8);
+  const input = {
+    key: key(),
+    title: "MCP sample",
+    day: localDay(new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone),
+    show_on_calendar: true,
+  };
+  const a = await call("create", input);
+  assert.equal(a.structuredContent?.undo, "tasks_propose_delete");
+  assert.ok(a.structuredContent?.id);
+  await p.reload();
+  await p.getByText(input.title).click();
+  await p.getByLabel("Название").fill("Browser edit");
+  await click("Сохранить");
+  await p.getByText("Browser edit").waitFor();
+  const id = a.structuredContent.id;
+  assert.equal(
+    (await call("get", { id })).structuredContent?.title,
+    "Browser edit",
+  );
+
+  async function forbidden(
+    c: typeof call,
+    name: string,
+    args: Record<string, unknown>,
+  ) {
+    const denied = await c(name, args).then(
+      (r) => !!r.isError,
+      () => true,
+    );
+    assert.ok(denied);
+  }
+
+  async function approve(page: typeof p, id: unknown) {
+    return page.evaluate(async (proposal) => {
+      const sid = (await (await fetch("/api/auth/me")).json()).sid;
+      const csrf = (await (await fetch("/api/auth/csrf")).json()).token;
+      return (
+        await fetch("/api/access", {
+          method: "POST",
+          headers: {
+            "x-session-id": sid,
+            "x-csrf-token": csrf,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ action: "approve", id: proposal }),
+        })
+      ).status;
+    }, id);
+  }
+  const read = await login(scopes.join(" "), p.context(), true);
+  assert.equal((await read.sdk.listTools()).tools.length, 2);
+  await forbidden(read.call, "create", { ...input, key: key() });
+  const write = await login(scopes[1]);
+  assert.equal((await write.sdk.listTools()).tools.length, 5);
+  await forbidden(write.call, "get", { id });
+  await forbidden(call, "delete", { id, version: 2, key: key() });
+  await forbidden(call, "create", { ...input, key: key(), owner_id: key() });
+  const other = await browser.newContext();
+  const page = await other.newPage();
+  await page.goto(url);
+  await page.getByText("По приглашению").click();
+  await page.getByLabel("Код приглашения").fill(codes.pop()!);
+  await page.getByLabel("Логин").fill("bravo");
+  await page.getByLabel("Пароль", { exact: true }).fill(secret());
+  await page.getByRole("button", { name: "Создать аккаунт" }).click();
+  await page.getByText("bravo · Сеансы").waitFor();
+  const b = await login(scopes.join(" "), other);
+  for (const name of ["get", "complete", "propose_delete"])
+    await forbidden(
+      b.call,
+      name,
+      name === "get" ? { id } : { id, version: 2, key: key() },
+    );
+  assert.deepEqual((await b.call("list", {})).structuredContent?.tasks, []);
+  assert.equal((await call("create", input)).structuredContent?.id, id);
+  await forbidden(call, "create", { ...input, title: "different" });
+  console.log("concurrency");
+  const edit = {
+    key: key(),
+    id,
+    version: 2,
+    title: "Changed",
+    show_on_calendar: false,
+  };
+  const race = await Promise.all([
+    write.call("edit", edit),
+    call("edit", edit),
+  ]);
+  assert.ok(race.every((r) => r.structuredContent?.version === 3));
+  const move = { id, version: 3, day: "2030-08-22" };
+  const moves = await Promise.all([
+    call("move", { ...move, key: key() }),
+    call("move", { ...move, key: key() }),
+  ]);
+  assert.equal(moves.filter((r) => r.isError).length, 1);
+  assert.equal(
+    (await call("get", { id })).structuredContent?.show_on_calendar,
+    false,
+  );
+  const proposal = async (version: number) => {
+    const args = { id, version, key: key() };
+    const first = await call("propose_delete", args);
+    const proposal = first.structuredContent?.proposal;
+    assert.ok(proposal);
+    assert.equal(
+      (await call("propose_delete", args)).structuredContent?.proposal,
+      proposal,
+    );
+    return proposal;
+  };
+  console.log("proposals");
+  const stale = await proposal(4);
+  assert.equal(await approve(page, stale), 409);
+  assert.equal(
+    (await call("complete", { id, version: 4, key: key() })).structuredContent
+      ?.version,
+    5,
+  );
+  assert.equal(await approve(p, stale), 409);
+  await p.reload();
+  await p.getByText("Доступ MCP").click();
+  await p
+    .getByText(/sirius-local/)
+    .first()
+    .waitFor();
+  assert.equal(await p.getByText("Подтвердить удаление").count(), 0);
+  assert.equal(
+    (await call("reopen", { id, version: 5, key: key() })).structuredContent
+      ?.version,
+    6,
+  );
+  const expired = await proposal(6);
+  await db.query("update mcp_proposals set expires=now() where id=$1", [
+    expired,
+  ]);
+  assert.equal(await approve(p, expired), 409);
+  const denied = await proposal(6);
+  await click("Обновить разрешения");
+  await click("Отклонить");
+  await p.getByText("Отклонить").waitFor({ state: "hidden" });
+  assert.equal(await approve(p, denied), 409);
+  assert.equal((await call("get", { id })).structuredContent?.version, 6);
+  const confirmed = await proposal(6);
+  await click("Обновить разрешения");
+  await p.getByText("Подтвердить удаление").waitFor();
+  assert.equal((await call("get", { id })).structuredContent?.version, 6);
+  p.once("dialog", (d) => d.accept());
+  await click("Подтвердить удаление");
+  await p.getByText("Подтвердить удаление").waitFor({ state: "hidden" });
+  assert.equal(await approve(p, confirmed), 409);
+  await forbidden(call, "get", { id });
+  const second = (await call("create", { ...input, key: key() }))
+    .structuredContent?.id;
+  const pending = (
+    await call("propose_delete", { id: second, version: 1, key: key() })
+  ).structuredContent?.proposal;
+  assert.ok(pending);
+  const grants = p.getByRole("button", { name: "Отозвать доступ" });
+  for (let count = 4; count > 0; count--) {
+    await grants.first().click();
+    await p.waitForFunction(
+      (n) =>
+        Array.from(document.querySelectorAll("button")).filter(
+          (b) => b.textContent === "Отозвать доступ",
+        ).length === n,
+      count - 1,
+    );
+  }
+  assert.equal((await fetch(resource, { headers })).status, 401);
+  assert.equal(await approve(p, pending), 409);
+  await db.query("update mcp_grants set expires=now()");
+  assert.equal((await fetch(resource, { headers: b.headers })).status, 401);
+  const log = JSON.stringify((await db.query("select * from mcp_audit")).rows);
+  assert.ok(
+    log.includes("approve") &&
+      !log.includes("Changed") &&
+      !log.includes("MCP sample"),
+  );
+  console.log(
+    "OAuth, scopes, SDK, tenant isolation, replay, versions, deletion, expiry, revoke and Edge OK",
+  );
+} finally {
+  await Promise.allSettled(clients.map((c) => c.close()));
+  receiver.close();
+  await browser.close();
+  await close();
+  await app.close();
+  await fixtureDb.drop();
+}
