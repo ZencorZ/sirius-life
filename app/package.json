@@ -8,6 +8,8 @@
     "contracts"
   ],
   "scripts": {
+    "dev:mcp": "tsx api/main.ts --postgres --mcp",
+    "test:mcp:pg": "tsx api/mcp.test.ts",
     "migrate:pg": "tsx api/migrate.ts",
     "dev:pg": "tsx api/main.ts --postgres",
     "test:pg": "tsx --test api/postgres.test.ts",
@@ -19,7 +21,9 @@
     "admin": "tsx api/admin.ts"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
     "@types/node": "^24",
+    "@types/oidc-provider": "^9.16.1",
     "playwright": "^1.55.0",
     "prettier": "^3",
     "tsx": "^4",

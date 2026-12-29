@@ -4,7 +4,8 @@ import { embedded, type Database } from "./database";
 import { migrate } from "./migrations";
 import { z } from "zod";
 import { command } from "@life/contracts";
-import { list, execute } from "./domain";
+import { TaskService } from "./task-service";
+import { access } from "./access";
 export async function server(path?: string | Database) {
   if (process.env.NODE_ENV === "production") throw Error("Dev only");
   const db = typeof path === "object" ? path : embedded(path);
@@ -19,6 +20,7 @@ export async function server(path?: string | Database) {
   app.addHook("onClose", async () => db.close());
   app.addHook("onRequest", async (req, res) => {
     res.header("Cache-Control", "no-store");
+    res.header("Content-Security-Policy", "frame-ancestors 'none'");
     if (
       !/^127\.0\.0\.1(:\d+)?$/.test(req.headers.host ?? "") ||
       (req.headers.origin &&
@@ -30,6 +32,8 @@ export async function server(path?: string | Database) {
     res.status(error.statusCode ?? 500).send({ error: "request failed" });
   });
   await auth(app, db);
+  access(app, db);
+  const tasks = new TaskService(db);
   app.route({
     method: ["GET", "POST"],
     url: "/api/tasks",
@@ -39,11 +43,11 @@ export async function server(path?: string | Database) {
       if (!me || req.headers["x-session-id"] !== me.sid)
         return res.code(401).send();
       const owner = me.id;
-      if (req.method === "GET") return list(db, owner);
+      if (req.method === "GET") return tasks.read(owner);
       const key = z.uuid().safeParse(req.headers["idempotency-key"]);
       const parsed = command.safeParse(req.body);
       if (!key.success || !parsed.success) return res.code(400).send();
-      const result = await execute(db, owner, key.data, parsed.data);
+      const result = await tasks.write(owner, key.data, parsed.data);
       return typeof result === "number" ? res.code(result).send() : result;
     },
   });

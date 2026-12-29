@@ -21,7 +21,9 @@ const opts = { path: "/", httpOnly: true, sameSite: "strict" as const };
 const name = "life_local";
 type Identity = { id: string; login: string; sid: string };
 export async function identity(db: Sql, req: FastifyRequest) {
-  const token = req.cookies[name];
+  return sessionIdentity(db, req.cookies[name]);
+}
+export async function sessionIdentity(db: Sql, token?: string) {
   if (!token || !code.safeParse(token).success) return;
   return (
     await db.query<Identity>(
@@ -144,6 +146,11 @@ export async function auth(app: FastifyInstance, db: Database) {
               [id, digest(token)],
             );
           }
+          if (reset)
+            await tx.query(
+              "UPDATE mcp_grants SET revoked=now() WHERE owner_id=$1 AND revoked IS NULL",
+              [id],
+            );
           await audit(tx, action, id);
           return true;
         });

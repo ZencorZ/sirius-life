@@ -1,3 +1,4 @@
+import { AccessPanel } from "./access";
 import { Account } from "./auth";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -132,6 +133,7 @@ function Workspace({ profile }: { profile: string }) {
         <small>Остальные модули в разработке</small>
       </aside>
       <main>
+        <AccessPanel sid={profile} onChange={() => run()} />
         <small>
           {now.toLocaleDateString("ru", {
             weekday: "long",
