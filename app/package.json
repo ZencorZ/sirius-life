@@ -1,0 +1,23 @@
+{
+  "name": "sirius-life",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "api",
+    "web",
+    "contracts"
+  ],
+  "scripts": {
+    "dev": "tsx api/main.ts",
+    "build": "tsc && vite build web",
+    "test": "tsx --test api/test.ts",
+    "e2e": "tsx web/e2e.ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "tsx": "^4",
+    "prettier": "^3",
+    "playwright": "^1.55.0",
+    "@types/node": "^24"
+  }
+}
