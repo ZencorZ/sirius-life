@@ -11,3 +11,7 @@ CREATE TABLE IF NOT EXISTS receipts (
  owner_id uuid NOT NULL, key uuid NOT NULL, payload jsonb NOT NULL, result jsonb NOT NULL,
  PRIMARY KEY(owner_id,key)
 );
+
+-- Convert legacy commands once. jsonb text gives the same key order for retries.
+UPDATE receipts SET payload=to_jsonb(encode(sha256(convert_to(payload::text,'UTF8')),'hex'))
+WHERE jsonb_typeof(payload)='object';

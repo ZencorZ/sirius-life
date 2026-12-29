@@ -1,4 +1,5 @@
 import type { Task, Command } from "@life/contracts";
+export class StaleTask extends Error {}
 export async function request(
   profile: string,
   change?: { body: Command; key: string },
@@ -14,13 +15,11 @@ export async function request(
     },
     body: change && JSON.stringify(change.body),
   });
+  if (change && [404, 409].includes(r.status))
+    throw new StaleTask("Задача изменилась. Обновите список.");
   if (!r.ok)
     throw Error(
-      [404, 409].includes(r.status)
-        ? "Задача изменилась. Обновите список."
-        : r.status === 400
-          ? "Проверьте название и дату."
-          : "Сервер недоступен",
+      r.status === 400 ? "Проверьте название и дату." : "Сервер недоступен",
     );
   return change ? request(profile) : r.json();
 }

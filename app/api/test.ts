@@ -1,3 +1,4 @@
+import { PGlite } from "@electric-sql/pglite";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -57,5 +58,25 @@ test("tenant, receipts, optimistic locking and facts", async (t) => {
   });
   assert.equal((await send()).json()[0].day, "2027-02-01");
   await send({ action: "delete", id, version: 4 });
+
+  assert.equal((await send(create, "A", key)).json().id, id);
+  assert.deepEqual((await send()).json(), []);
+  await app.close();
+  const db = new PGlite(path);
+  try {
+    const receipts = await db.query<{ payload: string }>(
+      "select payload from receipts",
+    );
+    assert.ok(receipts.rows.length);
+    for (const r of receipts.rows) assert.match(r.payload, /^[a-f0-9]{64}$/);
+    await db.query("update receipts set payload=$1 where key=$2", [
+      JSON.stringify(create),
+      key,
+    ]);
+  } finally {
+    await db.close();
+  }
+  app = await server(path);
+  assert.equal((await send(create, "A", key)).json().id, id);
   assert.deepEqual((await send()).json(), []);
 });

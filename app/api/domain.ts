@@ -14,7 +14,7 @@ export function execute(db: PGlite, owner: string, key: string, c: Command) {
       matches: boolean;
       result: { id: string };
     }>(
-      "SELECT payload=$3::jsonb AS matches,result FROM receipts WHERE owner_id=$1 AND key=$2",
+      "SELECT payload=to_jsonb(encode(sha256(convert_to($3::jsonb::text,'UTF8')),'hex')) AS matches,result FROM receipts WHERE owner_id=$1 AND key=$2",
       [owner, key, JSON.stringify(c)],
     );
     const old = receipt.rows[0];
@@ -59,12 +59,10 @@ export function execute(db: PGlite, owner: string, key: string, c: Command) {
         );
       }
     }
-    await tx.query("INSERT INTO receipts VALUES($1,$2,$3,$4)", [
-      owner,
-      key,
-      JSON.stringify(c),
-      JSON.stringify({ id }),
-    ]);
+    await tx.query(
+      "INSERT INTO receipts VALUES($1,$2,to_jsonb(encode(sha256(convert_to($3::jsonb::text,'UTF8')),'hex')),$4)",
+      [owner, key, JSON.stringify(c), JSON.stringify({ id })],
+    );
     return { id };
   });
 }

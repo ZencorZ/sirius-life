@@ -12,7 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { localDay, type Task, type Command } from "@life/contracts";
-import { request } from "./data";
+import { request, StaleTask } from "./data";
 import "./style.css";
 const pages = ["Сегодня", "Планы", "Календарь", "Хронология"];
 const icons = [Sun, ListChecks, CalendarDays, History];
@@ -27,6 +27,14 @@ function Workspace({ profile }: { profile: string }) {
   const today = localDay(now, zone);
   const [day, pick] = useState(today);
   const [pending, remember] = useState<{ body: Command; key: string }>();
+
+  const latest = editing ? tasks.find((t) => t.id === editing.id) : undefined;
+  const conflict = !!editing && latest?.version !== editing.version;
+  function closeEditor() {
+    edit(undefined);
+    fail("");
+    remember(undefined);
+  }
   async function run(body?: Command) {
     wait(true);
     fail("");
@@ -38,9 +46,16 @@ function Workspace({ profile }: { profile: string }) {
     if (change) remember(change);
     try {
       setTasks(await request(profile, change));
-      edit(undefined);
-      remember(undefined);
+      if (change) closeEditor();
     } catch (e) {
+      if (e instanceof StaleTask && editing) {
+        try {
+          setTasks(await request(profile));
+        } catch {
+          fail("Не удалось загрузить новую версию. Обновите список.");
+        }
+        return;
+      }
       fail(
         e instanceof Error && e.name === "Error"
           ? e.message
@@ -49,6 +64,28 @@ function Workspace({ profile }: { profile: string }) {
     } finally {
       wait(false);
     }
+  }
+
+  function save(form: HTMLFormElement) {
+    if (busy || !form.reportValidity()) return;
+    const f = new FormData(form);
+    const title = String(f.get("title")).trim(),
+      day = String(f.get("day")),
+      show_on_calendar = f.has("calendar");
+    if (!editing)
+      return run({ action: "create", title, day, show_on_calendar });
+    if (!latest) return;
+    return run({
+      action: "edit",
+      id: editing.id,
+      version: latest.version,
+      title: title === editing.title ? latest.title : title,
+      day: day === editing.day ? latest.day : day,
+      show_on_calendar:
+        show_on_calendar === editing.show_on_calendar
+          ? latest.show_on_calendar
+          : show_on_calendar,
+    });
   }
   useEffect(() => {
     void run();
@@ -107,7 +144,7 @@ function Workspace({ profile }: { profile: string }) {
           {page !== 3 && (
             <button
               className="primary"
-              disabled={busy}
+              disabled={busy || editing !== undefined}
               onClick={() => edit(null)}
             >
               <Plus />
@@ -158,9 +195,47 @@ function Workspace({ profile }: { profile: string }) {
             </div>
           </section>
         )}
-        {error && (
+        {(error || conflict) && (
           <section role="alert">
             {error}
+            {conflict &&
+              editing &&
+              (latest ? (
+                <div style={{ overflowWrap: "anywhere" }}>
+                  <b>Задача изменена в другом окне</b>
+                  <p>
+                    Сохранена версия {latest.version}. В форме остался ваш
+                    черновик. При повторной записи применятся только поля,
+                    которые вы изменили.
+                  </p>
+                  {editing.title !== latest.title && (
+                    <p>
+                      Название: {editing.title} → {latest.title}
+                    </p>
+                  )}
+                  {editing.day !== latest.day && (
+                    <p>
+                      Дата: {editing.day} → {latest.day}
+                    </p>
+                  )}
+                  {editing.show_on_calendar !== latest.show_on_calendar && (
+                    <p>
+                      В календаре:{" "}
+                      {latest.show_on_calendar ? "нет → да" : "да → нет"}
+                    </p>
+                  )}
+                  {editing.completed_at !== latest.completed_at && (
+                    <p>
+                      Статус: {latest.completed_at ? "выполнена" : "открыта"}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p>
+                  Задача удалена в другом окне. Черновик остался в форме.
+                  Скопируйте нужный текст перед закрытием.
+                </p>
+              ))}
             <button disabled={busy} onClick={() => run()}>
               Обновить список
             </button>
@@ -172,22 +247,7 @@ function Workspace({ profile }: { profile: string }) {
               key={editing?.id ?? "new"}
               onSubmit={(e) => {
                 e.preventDefault();
-                const f = new FormData(e.currentTarget);
-                const fields = {
-                  title: String(f.get("title")),
-                  day: String(f.get("day")),
-                  show_on_calendar: f.has("calendar"),
-                };
-                run(
-                  editing
-                    ? {
-                        action: "edit",
-                        id: editing.id,
-                        version: editing.version,
-                        ...fields,
-                      }
-                    : { action: "create", ...fields },
-                );
+                if (!conflict) save(e.currentTarget);
               }}
             >
               <label>
@@ -217,17 +277,30 @@ function Workspace({ profile }: { profile: string }) {
                 />{" "}
                 В календаре
               </label>
-              <button disabled={busy} className="primary">
-                Сохранить
+              {conflict ? (
+                latest && (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy || !!error}
+                    onClick={(e) => save(e.currentTarget.form!)}
+                  >
+                    Применить мои изменения
+                  </button>
+                )
+              ) : (
+                <button disabled={busy} className="primary">
+                  Сохранить
+                </button>
+              )}
+              <button type="button" disabled={busy} onClick={closeEditor}>
+                {conflict
+                  ? latest
+                    ? "Принять сохранённую версию"
+                    : "Закрыть черновик"
+                  : "Отмена"}
               </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => edit(undefined)}
-              >
-                Отмена
-              </button>
-              {editing && (
+              {editing && !conflict && (
                 <button
                   type="button"
                   disabled={busy}

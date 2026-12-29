@@ -24,6 +24,74 @@ try {
       await p.getByText("Sample").waitFor();
       await p.reload();
       await p.getByText("Sample").waitFor();
+      if (width === 360) {
+        const other = await browser.newPage();
+        other.setDefaultTimeout(5000);
+        await other.goto(url);
+        const input = p.getByLabel("Название");
+        const refresh = async () => {
+          await click("Обновить список");
+          await p
+            .locator("button:enabled")
+            .filter({ hasText: "Обновить список" })
+            .waitFor();
+          assert.equal(await input.inputValue(), "Draft");
+        };
+        await p.getByText("Sample").click();
+        await input.fill("Draft");
+        await other.getByText("Sample").click();
+        await other.getByLabel("Название").fill("Remote");
+        await other.getByLabel("В календаре").uncheck();
+        await other.getByRole("button", { name: "Сохранить" }).click();
+        await other.getByText("Remote").waitFor();
+        await click("Сохранить");
+        await p
+          .getByRole("alert")
+          .getByText(/Remote/)
+          .waitFor();
+        await refresh();
+        await fits();
+        await click("Применить мои изменения");
+        await p.getByText("Draft").waitFor();
+        await other.reload();
+        await other.getByText("Draft").click();
+        assert.equal(await other.getByLabel("В календаре").isChecked(), false);
+        await p.getByText("Draft").click();
+        await input.fill("Draft 2");
+        await other.getByLabel("Название").fill("Sample");
+        await other.getByLabel("В календаре").check();
+        await other.getByRole("button", { name: "Сохранить" }).click();
+        await other.getByText("Sample").waitFor();
+        await click("Сохранить");
+        await click("Принять сохранённую версию");
+        await p.getByText("Sample").waitFor();
+
+        await click("Задача");
+        await input.fill("Temporary");
+        await click("Сохранить");
+        await p.getByText("Temporary").click();
+        await input.fill("Draft");
+        await other.reload();
+        await other.getByText("Temporary").click();
+        other.once("dialog", (d) => d.accept());
+        await other.getByRole("button", { name: "Удалить" }).click();
+        await other.locator("form").waitFor({ state: "hidden" });
+        await other.getByText("Sample").waitFor();
+        await click("Сохранить");
+        await p.getByText(/Задача удалена/).waitFor();
+        await refresh();
+        assert.equal(
+          await p
+            .getByRole("button", { name: "Применить мои изменения" })
+            .count(),
+          0,
+        );
+        await click("Закрыть черновик");
+        await p.reload();
+        await p.getByText("Sample").waitFor();
+        assert.equal(await p.locator("article").count(), 1);
+        await other.close();
+      }
       await click("Календарь");
       await fits();
       await p.getByText("Sample").click();
