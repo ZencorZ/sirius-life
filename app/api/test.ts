@@ -69,6 +69,8 @@ test("tenant, receipts, optimistic locking and facts", async (t) => {
     );
     assert.ok(receipts.rows.length);
     for (const r of receipts.rows) assert.match(r.payload, /^[a-f0-9]{64}$/);
+    // Simulate the unversioned dev database before the first migration.
+    await db.query("DROP TABLE schema_migrations");
     await db.query("update receipts set payload=$1 where key=$2", [
       JSON.stringify(create),
       key,

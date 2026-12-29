@@ -1,7 +1,9 @@
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { start } from "../api/start";
-const { app, url } = await start(0);
+import { fixture } from "../api/fixture";
+const pg = process.argv.includes("--postgres") ? await fixture() : undefined;
+const { app, url } = await start(0, pg?.open());
 try {
   const browser = await chromium.launch({ channel: "msedge" });
   try {
@@ -119,4 +121,5 @@ try {
   }
 } finally {
   await app.close();
+  await pg?.drop();
 }
