@@ -1,3 +1,4 @@
+import { accounts, invites } from "./accounts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -10,6 +11,7 @@ test("PostgreSQL: independent clients, concurrent receipts, versions, isolation 
 
   const db = open(),
     peer = open();
+  const tokens = await invites(open());
   const app = await server(db),
     second = await server(peer);
   let restarted: typeof app | undefined;
@@ -20,7 +22,7 @@ test("PostgreSQL: independent clients, concurrent receipts, versions, isolation 
   await Promise.all([migrate(db), migrate(peer)]);
   assert.equal(
     (await db.query("select name from schema_migrations")).rows.length,
-    1,
+    2,
   );
   await assert.rejects(
     db.transaction(async (tx) => {
@@ -31,24 +33,9 @@ test("PostgreSQL: independent clients, concurrent receipts, versions, isolation 
   );
   assert.equal(
     (await peer.query("select name from schema_migrations")).rows.length,
-    1,
+    2,
   );
-  const send = (
-    api: typeof app,
-    payload?: object,
-    key: string = randomUUID(),
-    user = "A",
-  ) =>
-    api.inject({
-      method: payload ? "POST" : "GET",
-      url: "/api/tasks",
-      headers: {
-        host: "127.0.0.1",
-        "idempotency-key": key,
-        "x-dev-user": user,
-      },
-      payload,
-    });
+  const send = await accounts(app, tokens);
   const create = {
     action: "create",
     title: "Синтетика ' $1",
@@ -149,3 +136,5 @@ test("PostgreSQL: migrate unversioned data, reject drift", async (t) => {
   await db.query("UPDATE schema_migrations SET digest='drift'");
   await assert.rejects(migrate(db), /history mismatch/);
 });
+import { authChecks } from "./auth-check";
+authChecks(true);

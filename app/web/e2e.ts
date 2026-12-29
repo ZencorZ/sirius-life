@@ -1,9 +1,14 @@
+import { secret } from "../api/tokens";
+import { invites } from "../api/accounts";
+import { embedded } from "../api/database";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { start } from "../api/start";
 import { fixture } from "../api/fixture";
 const pg = process.argv.includes("--postgres") ? await fixture() : undefined;
-const { app, url } = await start(0, pg?.open());
+const path = ".tools/test-" + crypto.randomUUID();
+const codes = await invites(pg?.open() ?? embedded(path), 4);
+const { app, url } = await start(0, pg?.open() ?? path);
 try {
   const browser = await chromium.launch({ channel: "msedge" });
   try {
@@ -18,7 +23,25 @@ try {
             () => document.documentElement.scrollWidth <= innerWidth,
           ),
         );
-      await p.goto(url);
+      let login = "test_" + width;
+      const password = secret();
+      async function enter(page: typeof p, register = false) {
+        await page.goto(url);
+        if (register) {
+          await page.getByText("По приглашению").click();
+          await page.getByLabel("Код приглашения").fill(codes.pop()!);
+        }
+        await page.getByLabel("Логин").fill(login);
+        await page.getByLabel("Пароль", { exact: true }).fill(password);
+        await page
+          .getByRole("button", {
+            name: register ? "Создать аккаунт" : "Войти",
+            exact: true,
+          })
+          .click();
+        await page.getByText(login + " · Сеансы").waitFor();
+      }
+      await enter(p, true);
       await click("Задача");
       await fits();
       await p.getByLabel("Название").fill("Sample");
@@ -27,9 +50,25 @@ try {
       await p.reload();
       await p.getByText("Sample").waitFor();
       if (width === 360) {
+        await click("Выйти");
+        await p.getByLabel("Логин").waitFor();
+        assert.equal(await p.getByText("Sample").count(), 0);
+        login = "isolated_b";
+        await enter(p, true);
+        await p.getByText("Нет данных").waitFor();
+        await click("Задача");
+        await p.getByLabel("Название").fill("Only B");
+        await click("Сохранить");
+        await p.getByText("Only B").waitFor();
+        await click("Выйти");
+        await p.getByLabel("Логин").waitFor();
+        login = "test_" + width;
+        await enter(p);
+        await p.getByText("Sample").waitFor();
+        assert.equal(await p.getByText("Only B").count(), 0);
         const other = await browser.newPage();
         other.setDefaultTimeout(5000);
-        await other.goto(url);
+        await enter(other);
         const input = p.getByLabel("Название");
         const refresh = async () => {
           await click("Обновить список");
@@ -113,6 +152,9 @@ try {
       p.once("dialog", (d) => d.accept());
       await click("Удалить");
       await p.getByText("Нет данных").waitFor();
+      await click("Выйти");
+      await p.getByLabel("Логин").waitFor();
+      assert.equal(await p.locator("article").count(), 0);
       await p.close();
       console.log(width, "OK");
     }

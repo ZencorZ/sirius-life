@@ -1,3 +1,4 @@
+import { accounts, invites } from "./accounts";
 import { PGlite } from "@electric-sql/pglite";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,19 +12,12 @@ test("midnight", () =>
   ));
 test("tenant, receipts, optimistic locking and facts", async (t) => {
   const path = ".tools/test-" + randomUUID();
+  const tokens = await invites(new PGlite(path));
   let app = await server(path);
   t.after(() => app.close());
+  const sendAs = await accounts(app, tokens);
   const send = (payload?: object, user = "A", key = randomUUID()) =>
-    app.inject({
-      method: payload ? "POST" : "GET",
-      url: "/api/tasks",
-      headers: {
-        host: "127.0.0.1",
-        "x-dev-user": user,
-        "idempotency-key": key,
-      },
-      payload,
-    });
+    sendAs(app, payload, key, user);
   const fields = { title: "Test", day: "2026-12-30", show_on_calendar: true };
   const create = { action: "create", ...fields },
     key = randomUUID();
@@ -82,3 +76,5 @@ test("tenant, receipts, optimistic locking and facts", async (t) => {
   assert.equal((await send(create, "A", key)).json().id, id);
   assert.deepEqual((await send()).json(), []);
 });
+import { authChecks } from "./auth-check";
+authChecks(false);

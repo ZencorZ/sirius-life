@@ -7,14 +7,16 @@ export async function request(
   const r = await fetch("/api/tasks", {
     method: change ? "POST" : "GET",
     headers: {
-      "x-dev-user": profile,
+      "x-session-id": profile,
       ...(change && {
+        "x-csrf-token": await csrf(),
         "content-type": "application/json",
         "idempotency-key": change.key,
       }),
     },
     body: change && JSON.stringify(change.body),
   });
+  if (r.status === 401) window.dispatchEvent(new Event("life-expired"));
   if (change && [404, 409].includes(r.status))
     throw new StaleTask("Задача изменилась. Обновите список.");
   if (!r.ok)
@@ -22,4 +24,9 @@ export async function request(
       r.status === 400 ? "Проверьте название и дату." : "Сервер недоступен",
     );
   return change ? request(profile) : r.json();
+}
+export async function csrf() {
+  const r = await fetch("/api/auth/csrf");
+  if (!r.ok) throw Error();
+  return (await r.json()).token as string;
 }
