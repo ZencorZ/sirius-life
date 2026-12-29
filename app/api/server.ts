@@ -1,0 +1,41 @@
+import Fastify from "fastify";
+import { readFile } from "node:fs/promises";
+import { PGlite } from "@electric-sql/pglite";
+import { z } from "zod";
+import { command } from "@life/contracts";
+import { list, execute } from "./domain";
+export async function server(path?: string) {
+  if (process.env.NODE_ENV === "production") throw Error("Dev only");
+  const db = new PGlite(path);
+  await db.exec(await readFile(new URL("001.sql", import.meta.url), "utf8"));
+  const app = Fastify({ bodyLimit: 8192 });
+  app.addHook("onClose", async () => db.close());
+  app.addHook("onRequest", async (req, res) => {
+    if (
+      !/^127\.0\.0\.1(:\d+)?$/.test(req.headers.host ?? "") ||
+      (req.headers.origin &&
+        req.headers.origin !== "http://" + req.headers.host)
+    )
+      return res.code(403).send();
+  });
+  app.setErrorHandler((error: any, _, res) => {
+    res.status(error.statusCode ?? 500).send({ error: "request failed" });
+  });
+  app.route({
+    method: ["GET", "POST"],
+    url: "/api/tasks",
+    async handler(req, res) {
+      res.header("Cache-Control", "no-store");
+      const profile = req.headers["x-dev-user"];
+      if (profile !== "A" && profile !== "B") return res.code(401).send();
+      const owner = "10000000-0000-4000-8000-00000000000" + profile;
+      if (req.method === "GET") return list(db, owner);
+      const key = z.uuid().safeParse(req.headers["idempotency-key"]);
+      const parsed = command.safeParse(req.body);
+      if (!key.success || !parsed.success) return res.code(400).send();
+      const result = await execute(db, owner, key.data, parsed.data);
+      return typeof result === "number" ? res.code(result).send() : result;
+    },
+  });
+  return app;
+}

@@ -1,10 +1,16 @@
 # Sirius Life
 
-Sirius Life объединяет планирование, личную историю и финансовый учёт. [Макет утверждён](PROTOTYPE.md), началась разработка ядра личных задач v0.1 в app/. Следующий шаг — основной канал ввода через внешний ChatGPT по MCP. Все операции приложения останутся доступны вручную без встроенного ИИ.
+Sirius Life объединяет планирование, личную историю и финансовый учёт. [Макет утверждён](PROTOTYPE.md), первый срез личных задач v0.1 доступен для локальной проверки. Следующий шаг — основной канал ввода через внешний ChatGPT по MCP. Все операции приложения останутся доступны вручную без встроенного ИИ.
 
 [Дорожная карта](docs/ROADMAP.md) · [Архитектура](docs/ARCHITECTURE.md) · [Права MCP](docs/MCP_SECURITY.md) · [Разработка](docs/WORKFLOW.md)
 
-В плане — [#1 задачи](https://github.com/ZencorZ/sirius-life/issues/1), [#2 MCP](https://github.com/ZencorZ/sirius-life/issues/2), [#3 Google Calendar](https://github.com/ZencorZ/sirius-life/issues/3) и после v1.0 [#4 виджеты Android](https://github.com/ZencorZ/sirius-life/issues/4). Интеграции пока не реализованы. Ниже описан только демонстрационный макет.
+Этапы проекта — [#1 задачи](https://github.com/ZencorZ/sirius-life/issues/1), [#2 MCP](https://github.com/ZencorZ/sirius-life/issues/2), [#3 Google Calendar](https://github.com/ZencorZ/sirius-life/issues/3) и после v1.0 [#4 виджеты Android](https://github.com/ZencorZ/sirius-life/issues/4). Интеграции пока не реализованы. Синхронизация с Google Calendar и виджеты Android остаются в плане.
+
+## Локальная проверка v0.1
+
+[Запуск приложения и тестов на Windows x64](app/README.md). В приложении одна задача связана с разделами «Сегодня», «Планы», «Календарь» и «Хронология». Изменения сохраняются на диске через Fastify и встроенный PostgreSQL (PGlite).
+
+Только для разработки и синтетических данных. Профили A/B можно свободно переключать. Настоящей аутентификации пока нет. Не публикуйте сервер и не вводите личные данные.
 
 ## Запуск макета
 

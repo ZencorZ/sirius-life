@@ -1,0 +1,16 @@
+{
+  "name": "@life/web",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "exports": "./index.ts",
+  "dependencies": {
+    "react": "^19",
+    "react-dom": "^19",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "vite": "^7",
+    "@life/contracts": "*",
+    "lucide-react": "^0.555.0"
+  }
+}

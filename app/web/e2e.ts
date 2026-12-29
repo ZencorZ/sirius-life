@@ -1,0 +1,122 @@
+import { chromium } from "playwright";
+import assert from "node:assert/strict";
+import { start } from "../api/start";
+const { app, url } = await start(0);
+try {
+  const browser = await chromium.launch({ channel: "msedge" });
+  try {
+    for (const width of [1440, 390, 360]) {
+      const p = await browser.newPage({ viewport: { width, height: 820 } });
+      p.setDefaultTimeout(5000);
+      const click = (name: string) =>
+        p.getByRole("button", { name, exact: true }).click();
+      const fits = async () =>
+        assert.ok(
+          await p.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
+        );
+      await p.goto(url);
+      await click("Задача");
+      await fits();
+      await p.getByLabel("Название").fill("Sample");
+      await click("Сохранить");
+      await p.getByText("Sample").waitFor();
+      await p.reload();
+      await p.getByText("Sample").waitFor();
+      if (width === 360) {
+        const other = await browser.newPage();
+        other.setDefaultTimeout(5000);
+        await other.goto(url);
+        const input = p.getByLabel("Название");
+        const refresh = async () => {
+          await click("Обновить список");
+          await p
+            .locator("button:enabled")
+            .filter({ hasText: "Обновить список" })
+            .waitFor();
+          assert.equal(await input.inputValue(), "Draft");
+        };
+        await p.getByText("Sample").click();
+        await input.fill("Draft");
+        await other.getByText("Sample").click();
+        await other.getByLabel("Название").fill("Remote");
+        await other.getByLabel("В календаре").uncheck();
+        await other.getByRole("button", { name: "Сохранить" }).click();
+        await other.getByText("Remote").waitFor();
+        await click("Сохранить");
+        await p
+          .getByRole("alert")
+          .getByText(/Remote/)
+          .waitFor();
+        await refresh();
+        await fits();
+        await click("Применить мои изменения");
+        await p.getByText("Draft").waitFor();
+        await other.reload();
+        await other.getByText("Draft").click();
+        assert.equal(await other.getByLabel("В календаре").isChecked(), false);
+        await p.getByText("Draft").click();
+        await input.fill("Draft 2");
+        await other.getByLabel("Название").fill("Sample");
+        await other.getByLabel("В календаре").check();
+        await other.getByRole("button", { name: "Сохранить" }).click();
+        await other.getByText("Sample").waitFor();
+        await click("Сохранить");
+        await click("Принять сохранённую версию");
+        await p.getByText("Sample").waitFor();
+
+        await click("Задача");
+        await input.fill("Temporary");
+        await click("Сохранить");
+        await p.getByText("Temporary").click();
+        await input.fill("Draft");
+        await other.reload();
+        await other.getByText("Temporary").click();
+        other.once("dialog", (d) => d.accept());
+        await other.getByRole("button", { name: "Удалить" }).click();
+        await other.locator("form").waitFor({ state: "hidden" });
+        await other.getByText("Sample").waitFor();
+        await click("Сохранить");
+        await p.getByText(/Задача удалена/).waitFor();
+        await refresh();
+        assert.equal(
+          await p
+            .getByRole("button", { name: "Применить мои изменения" })
+            .count(),
+          0,
+        );
+        await click("Закрыть черновик");
+        await p.reload();
+        await p.getByText("Sample").waitFor();
+        assert.equal(await p.locator("article").count(), 1);
+        await other.close();
+      }
+      await click("Календарь");
+      await fits();
+      await p.getByText("Sample").click();
+      await p.getByLabel("В календаре").uncheck();
+      await p.getByLabel("Дата", { exact: true }).fill("2035-02-01");
+      await click("Сохранить");
+      await p.getByText("Нет данных").waitFor();
+      await click("Планы");
+      await click("Выполнить");
+      await click("Хронология");
+      await p.getByText("Sample").waitFor();
+      await fits();
+      await click("Вернуть в планы");
+      await p.getByText("Нет данных").waitFor();
+      await click("Планы");
+      await p.getByText("Sample").click();
+      p.once("dialog", (d) => d.accept());
+      await click("Удалить");
+      await p.getByText("Нет данных").waitFor();
+      await p.close();
+      console.log(width, "OK");
+    }
+  } finally {
+    await browser.close();
+  }
+} finally {
+  await app.close();
+}
