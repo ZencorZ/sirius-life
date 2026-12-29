@@ -1,3 +1,4 @@
+import { Account } from "./auth";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -377,20 +378,6 @@ function Workspace({ profile }: { profile: string }) {
     </>
   );
 }
-function App() {
-  const [profile, set] = useState("A");
-  return (
-    <>
-      <select
-        aria-label="Тестовый профиль"
-        value={profile}
-        onChange={(e) => set(e.target.value)}
-      >
-        <option value="A">DEV · A</option>
-        <option value="B">DEV · B</option>
-      </select>
-      <Workspace profile={profile} key={profile} />
-    </>
-  );
-}
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(
+  <Account>{(sid) => <Workspace key={sid} profile={sid} />}</Account>,
+);

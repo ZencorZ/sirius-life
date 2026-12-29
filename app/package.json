@@ -15,13 +15,14 @@
     "dev": "tsx api/main.ts",
     "build": "tsc && vite build web",
     "test": "tsx --test api/test.ts",
-    "e2e": "tsx web/e2e.ts"
+    "e2e": "tsx web/e2e.ts",
+    "admin": "tsx api/admin.ts"
   },
   "devDependencies": {
-    "typescript": "^5.9.3",
-    "tsx": "^4",
-    "prettier": "^3",
+    "@types/node": "^24",
     "playwright": "^1.55.0",
-    "@types/node": "^24"
+    "prettier": "^3",
+    "tsx": "^4",
+    "typescript": "^5.9.3"
   }
 }

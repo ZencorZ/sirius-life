@@ -1,3 +1,4 @@
+import { auth, identity } from "./auth";
 import Fastify from "fastify";
 import { embedded, type Database } from "./database";
 import { migrate } from "./migrations";
@@ -17,6 +18,7 @@ export async function server(path?: string | Database) {
   const app = Fastify({ bodyLimit: 8192 });
   app.addHook("onClose", async () => db.close());
   app.addHook("onRequest", async (req, res) => {
+    res.header("Cache-Control", "no-store");
     if (
       !/^127\.0\.0\.1(:\d+)?$/.test(req.headers.host ?? "") ||
       (req.headers.origin &&
@@ -27,14 +29,16 @@ export async function server(path?: string | Database) {
   app.setErrorHandler((error: any, _, res) => {
     res.status(error.statusCode ?? 500).send({ error: "request failed" });
   });
+  await auth(app, db);
   app.route({
     method: ["GET", "POST"],
     url: "/api/tasks",
     async handler(req, res) {
       res.header("Cache-Control", "no-store");
-      const profile = req.headers["x-dev-user"];
-      if (profile !== "A" && profile !== "B") return res.code(401).send();
-      const owner = "10000000-0000-4000-8000-00000000000" + profile;
+      const me = await identity(db, req);
+      if (!me || req.headers["x-session-id"] !== me.sid)
+        return res.code(401).send();
+      const owner = me.id;
       if (req.method === "GET") return list(db, owner);
       const key = z.uuid().safeParse(req.headers["idempotency-key"]);
       const parsed = command.safeParse(req.body);
