@@ -1,0 +1,132 @@
+/* Calendar */
+.calHead,.periodBar,.calViews,.planTitle,.calCaption,.miniFooter{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.calHead{margin-bottom:18px;flex-wrap:wrap}
+.periodBar{gap:5px}
+.periodBar button{background:#fff;border:1px solid #dce4e1;min-height:44px;min-width:42px;padding:6px 10px;justify-content:center}
+.periodBar button:first-child,.periodBar button:nth-child(3){font:24px/1 Georgia,serif}
+.periodBar button:hover,.calViews .tabs button:not(.on):hover{background:#e0ece6}
+.periodBar .periodName{font-weight:600;min-width:152px}
+.periodBar .todayBtn{background:#e0efe9}
+.calViews .tabs{margin:0;flex-wrap:nowrap;gap:3px}
+.calViews .tabs button{min-height:44px}
+.calViews select{width:auto;margin:0;font-size:14px;color:#195c52;font-weight:600}
+.planner{display:grid;grid-template-columns:minmax(0,1fr) minmax(310px,32%);align-items:start;gap:16px}
+.planner .paper{padding:14px;overflow:hidden}
+.dateGrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;text-align:center}
+.dateGrid>small{padding:6px 0 10px;font-size:14px;font-weight:600}
+.dateGrid>small:nth-child(6),.dateGrid>small:nth-child(7){color:#a05833}
+.cellDay{display:flex;align-items:stretch;flex-direction:column;gap:4px;min-width:0;border:1px solid #e7ebe7;background:#fbfcfa;border-radius:12px;min-height:100px;padding:5px 3px}
+.cellDay:nth-child(7n),.cellDay:nth-child(7n-1){background:#fbf7f1}
+.cellDay:hover{border-color:#317a70;background:#eef6f2}
+.cellDay strong{display:grid;place-items:center;margin:0 auto;font-size:16px;font-weight:600;letter-spacing:0;line-height:1.1;height:28px;width:29px;border-radius:50%}
+.cellDay.realDay strong{background:#fae4b8;color:#6b4414}
+.cellDay[aria-pressed=true]{background:#e2f2eb;box-shadow:inset 0 0 0 1px #16675d;border-color:#16675d}
+.cellDay[aria-pressed=true] strong{background:#12655b;color:white}
+.cellDay.realDay[aria-pressed=true] strong{outline:2px solid #daa75a}
+.samples{display:grid;gap:3px;min-width:0}
+.sample{display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;font-size:12px;line-height:19px;padding:0 3px;color:color-mix(in srgb,var(--dot) 64%,#12202b);background:color-mix(in srgb,var(--dot) 14%,white);border-left:3px solid var(--dot);border-radius:5px}
+.samples small{text-align:center;font-size:12px;color:#28594f}
+.marks{display:none;align-items:center;justify-content:center;gap:3px;height:17px;font-size:12px;font-weight:600}
+.marks i{width:7px;height:7px;border-radius:50%;background:var(--dot)}
+.planner .dayPlan{padding:0 16px 10px;overflow:hidden}
+.planTitle{background:linear-gradient(114deg,#193847,#16695d);color:white;margin:0 -16px 4px;padding:18px 16px;flex-wrap:wrap}
+.planTitle small{color:#f9daa1;text-transform:capitalize}
+.planTitle h2{font:23px/1.3 Georgia,serif}
+.planTitle button{background:#ffffff1c;color:white;min-height:42px;padding:8px}
+.scheduleRow{width:100%;display:grid;grid-template-columns:46px 32px minmax(0,1fr) 8px;border-bottom:1px solid var(--line);border-radius:0;padding:13px 0;gap:8px;align-items:center;font-size:15px;line-height:1.35}
+.scheduleRow time{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;text-align:center}
+.scheduleRow i{width:32px;height:32px;border-radius:11px}
+.scheduleRow i svg{width:19px;height:19px}
+.scheduleRow span{overflow-wrap:anywhere}
+.scheduleRow small{display:block;font-size:13px;margin-top:3px;color:color-mix(in srgb,var(--dot) 70%,#12202b)}
+.quietDay{display:grid;place-items:center;text-align:center;gap:10px;padding:36px 8px;color:#516972}
+.quietDay svg{width:38px;height:38px;color:#599286}
+.monthList .listHeading{margin:0;background:#eff5f2;border-radius:12px}
+.monthList .scheduleRow+.listHeading{margin-top:16px}
+.monthList .listHeading button{width:100%;font-size:16px;color:#16584e}
+.view1 .planner{grid-template-columns:100%}
+.view1 .dayPlan{max-width:100%}
+.view1 .cellDay{min-height:140px}
+.compactCal .periodBar{justify-content:flex-start;margin:12px 0}
+.compactCal .dateGrid{gap:6px}
+.compactCal .cellDay{padding:7px 0;align-items:center;min-height:0;gap:3px}
+.compactCal .marks{display:flex}
+.compactCal .calCaption{margin:14px 0 4px}
+.miniFooter{margin-top:8px}
+#eventForm button{margin-top:14px}
+#eventForm label{max-width:100%}
+#eventForm input{min-width:0}
+@media(min-width:1101px){
+ .view0 .dayPlan{max-height:calc(100vh - 210px);overflow-y:auto;scrollbar-width:thin}
+ .view0 .planTitle{position:sticky;top:0}
+ .calendarPage .todayBtn{margin-left:6px}
+}
+@media(max-width:1100px){
+ .planner{grid-template-columns:100%}
+}
+@media(max-width:700px){
+ main:has(.calendarPage){padding:14px 10px 110px}
+ .calHead{gap:9px;margin-bottom:10px}
+ .calViews,.periodBar{width:100%;gap:4px}
+ .periodBar .periodName{min-width:0;flex:1;font-size:15px;padding:5px 2px}
+ .periodBar button{min-width:39px;padding:6px 8px}
+ .periodBar .todayBtn{font-size:14px}
+ .calViews .tabs{gap:2px}
+ .calViews .tabs button{padding:8px;font-size:14px}
+ .calViews select{font-size:14px;min-width:0;width:112px;padding:5px;min-height:44px}
+ .planner{gap:10px}
+ .planner .paper{padding:7px 5px}
+ .dateGrid,.compactCal .dateGrid{gap:2px}
+ .dateGrid>small{padding:4px 0;font-size:13px}
+ .planner .cellDay{padding:3px 0;min-height:50px;align-items:center;justify-content:center;gap:0;border-radius:10px}
+ .cellDay strong{font-size:16px;height:26px;width:26px}
+ .samples{display:none}
+ .marks{display:flex;gap:2px}
+ .planTitle{padding:11px 14px}
+ .planTitle h2{font-size:21px}
+ .scheduleRow{padding:11px 0;gap:6px}
+ .weekBox{padding:12px}
+ .compactCal .periodName{font-size:14px}
+ .compactCal .periodBar button{padding-inline:4px;min-width:34px}
+ .compactCal .periodBar .periodName{min-width:0}
+ .compactCal .periodBar .todayBtn{font-size:13px}
+ .compactCal .calCaption{flex-wrap:wrap}
+ .compactCal .calCaption b{font-size:14px}
+ .compactCal .fullLink{padding:8px 3px;gap:4px}
+ .compactCal .marks i,.marks i{width:6px;height:6px}
+}
+@media(max-width:380px){
+ .calViews .tabs button{padding-inline:6px}
+ .calViews select{width:106px}
+ .periodBar .periodName{font-size:14px}
+ .compactCal .periodName{font-size:13px}
+}
+
+@media(max-width:380px){
+ .calendarPage .marks{letter-spacing:-.4px}
+ .calendarPage .marks i{width:5px;height:5px}
+ .calViews .tabs button{padding-inline:5px}
+}
+.calendarPage .dayPlan{scroll-margin-bottom:96px}
+.calHead button:focus-visible,.cellDay:focus-visible{outline-offset:0}
+
+@media(max-width:700px){
+ .quietDay{padding:15px 5px;gap:6px}
+ .quietDay svg{width:28px;height:28px}
+ .calendarPage .periodName{line-height:1.15}
+ .compactCal .periodName{line-height:1.18}
+ .compactCal .cellDay{flex-direction:column}
+}
+
+.compactCal .cellDay[aria-pressed=true] small,.compactCal .marks{color:#184a42}
+@media(min-width:1050px){.compactCal .cellDay{flex-direction:row;justify-content:center;gap:8px}.compactCal .cellDay strong{margin:0}}
+@media(max-width:390px){.compactCal .marks{gap:1px;letter-spacing:-.5px}.compactCal .marks i{width:5px;height:5px}}
+
+@media(min-width:701px){
+ .view0 .dateGrid .cellDay{height:110px;justify-content:flex-start;padding:5px 3px}
+ .planner .cellDay strong{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+}
+@media(min-width:1050px){
+ .compactCal .cellDay{display:grid;grid-template-columns:1fr 29px 1fr;gap:3px}
+ .compactCal .marks{justify-content:start}
+}

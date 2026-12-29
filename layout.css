@@ -1,0 +1,95 @@
+/* One anchor for page content, regardless of available actions. */
+article>header{margin:0 0 18px;min-height:52px}
+article>header+*{margin-top:0}
+article>header .routineLink{margin:0;display:inline-flex;align-items:center;gap:6px;min-height:42px;padding:9px 12px;border-radius:12px}
+article>.feature{margin:0 0 16px;min-height:112px;padding:19px 24px;border-radius:20px;gap:14px}
+article>.feature h2{margin:5px 0;font-size:clamp(22px,2vw,27px);line-height:1.2}
+article>.feature p{margin:4px 0 0}
+article>.feature .stamp,article>.feature .breath,article>.feature .arc{width:64px;height:64px}
+article>.feature .stamp svg,article>.feature .breath svg{width:31px;height:31px}
+article>.feature .arc b{font-size:16px}
+article>.tabs,article>.shiftBar,article>.projectActions{margin:0 0 14px}
+article>.shiftBar{width:100%;margin-top:0}
+article>.fin>.subnav,article>.fin>.subnav>.tabs{margin-top:0}
+article>.feature+.tabs{margin-top:0}
+article>.projectActions{display:flex;align-items:center}
+article>.projectActions .link{margin:0}
+article>.pair,article>.overview{margin-top:0}
+article>.feature .kicker{font-size:14px;line-height:1.4}
+article>.feature .kicker svg{flex:none}
+article>.feature .featureCopy{min-width:0}
+article>.feature .night{min-width:112px}
+@media(max-width:760px){
+ article>header{margin-bottom:14px;min-height:46px}
+ article>header .routineLink{font-size:0;gap:0;padding:8px;min-width:36px;justify-content:center}
+ article>.feature{min-height:98px;padding:15px 16px;margin-bottom:12px;border-radius:17px}
+ article>.feature h2{font-size:21px}
+ article>.feature .kicker,article>.feature p{font-size:13px}
+ article>.feature .stamp,article>.feature .breath,article>.feature .arc{height:52px;width:52px}
+ article>.feature .arc b{font-size:13px}
+ article>.feature .night{min-width:72px}
+ article>.tabs,article>.shiftBar,article>.projectActions{margin-bottom:12px}
+}
+.localChoices select:not([multiple]){
+ appearance:none;cursor:pointer;text-overflow:ellipsis;
+ padding-right:32px!important;
+ background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M3 6l5 5 5-5' fill='none' stroke='%23376e68' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E")!important;
+ background-repeat:no-repeat!important;background-position:right 10px center!important
+}
+.localChoices select:disabled{opacity:.62;cursor:default}
+.localChoices select:is(:focus-visible,[aria-expanded=true]){outline:2px solid #21887b;outline-offset:1px}
+.choicePopup{
+ --pickBg:#fff;--pickText:#17313e;--pickMuted:#456263;--pickBorder:#c7dbd5;--pickTint:#e4f4ef;--pickAccent:#146353;
+ position:fixed;inset:auto;margin:0;box-sizing:border-box;padding:6px;border-radius:16px;
+ background:var(--pickBg);color:var(--pickText);border:1px solid var(--pickBorder);
+ box-shadow:0 12px 40px #0b29312b,0 2px 8px #102c3114;
+ font-size:15px;font-weight:400;line-height:1.3;overflow:hidden
+}
+.choicePopup:popover-open{display:flex;flex-direction:column;gap:4px}
+.choicePopup #pickList{position:relative;overflow-y:auto;min-height:0;scrollbar-width:thin;overscroll-behavior:contain;outline:none}
+.choicePopup [role=option]{min-height:42px;display:flex;align-items:center;justify-content:space-between;gap:6px;border-radius:10px;padding:9px 11px;cursor:pointer;overflow-wrap:anywhere}
+.choicePopup [aria-selected=true]{background:var(--pickTint);color:var(--pickAccent);font-weight:650}
+.choicePopup [aria-selected=true]::after{content:'✓';font-weight:700}
+.choicePopup [role=option]:hover{background:var(--pickTint)}
+.choicePopup .cursor{box-shadow:inset 0 0 0 1.5px var(--pickAccent)}
+.choicePopup .pickSearch input[type=search]{background:var(--pickBg);color:var(--pickText);padding:9px 10px;margin:0;min-height:42px;width:100%;border:1px solid var(--pickBorder);border-radius:10px}
+.choicePopup input::placeholder,.choicePopup small{color:var(--pickMuted)}
+.choicePopup small{padding:10px}
+.choicePopup input:focus{outline:1px solid var(--pickAccent);outline-offset:-1px}
+[data-theme=dark] .choicePopup{--pickBg:#1b303c;--pickText:#f2f9f8;--pickMuted:#c4d9dc;--pickBorder:#557574;--pickTint:#254e4d;--pickAccent:#a8ede0}
+[data-theme=dark] select:not([multiple]){background-color:#1b303c!important;color:#f2f9f8!important;border-color:#557574!important}
+@media(max-width:760px){.choicePopup [role=option]{min-height:44px}.choicePopup .pickSearch input[type=search]{font-size:16px}}
+@media(forced-colors:active){.choicePopup .cursor{outline:2px solid Highlight;outline-offset:-2px}}
+
+[data-theme=dark].localChoices select:not([multiple]),.localChoices [data-theme=dark] select:not([multiple]){ background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M3 6l5 5 5-5' fill='none' stroke='%23a8ede0' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E")!important;}
+
+.planPicker>div:first-child{display:flex;gap:8px;margin:14px 0}
+.planPicker button{flex:1;padding:10px 4px;border-radius:13px;border:1px solid #cededa;background:#fafcfb;color:#284943;font-size:14px}
+.planPicker button span{display:block;margin-top:4px;font-weight:600}
+.planPicker button[aria-pressed=true]{background:#13685e;color:white;border-color:#13685e}
+.planPicker label{display:grid;gap:6px;margin:14px 0 5px}
+.planPicker input{width:100%;min-width:0;margin:0;min-height:44px}
+.planPicker small{display:block;line-height:1.45}
+.planPicker .planResult{background:#e5f4ee;border-radius:16px;padding:15px;margin-top:16px}
+.planPicker .planResult strong{display:block;color:#12584f;font-size:26px;margin:5px 0;overflow-wrap:anywhere}
+
+.fin .planPicker button[data-until]{display:block;text-align:center;line-height:1.3;padding:9px 3px;font-size:14px}
+.fin .planPicker input{margin:0}
+
+#habitPlan .formPair{align-items:end}
+dialog .recurrence .shiftDays label{display:grid;align-content:center;justify-items:center;border-radius:9px;margin:0;padding:6px 0;cursor:pointer;min-height:46px;font-size:13px}
+dialog .recurrence .shiftDays label:has(:checked){background:#14665d;color:white}
+dialog .recurrence .shiftDays label:focus-within{outline:2px solid #c77936}
+dialog .recurrence .shiftDays label input[type=checkbox]{margin:1px auto;width:16px;height:16px;accent-color:#126055}
+
+#shiftForm .cyclePicks{display:flex;gap:7px;margin:10px 0}
+#shiftForm .cyclePicks button{flex:1;background:#e4f3ee;color:#13574f;padding:10px;border-radius:12px;font-size:14px}
+#shiftForm .cycleDay,#shiftForm .shiftEntry{border:1px solid #d6e6e1;border-radius:12px;padding:10px 12px;margin:8px 0}
+#shiftForm summary{cursor:pointer;padding:4px 0;font-weight:600;font-size:14px}
+.shiftPreview{background:#edf6f3;border-radius:14px;margin:12px 0;padding:12px;color:#164e48;font-size:14px}
+.shiftPreview>div{display:flex;justify-content:space-between;gap:8px;margin-top:6px}
+.shiftPreview span:first-child{flex:none}
+.shiftFact{display:block;margin-bottom:10px}
+#shiftForm [role=alert]{color:#9a4026}
+#shiftForm .shiftGrid>*{min-width:0}
+#shiftForm input:not([type=checkbox]){width:100%;min-width:0}
