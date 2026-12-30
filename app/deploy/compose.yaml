@@ -54,7 +54,7 @@ services:
       POSTGRES_DB: life_stage
       POSTGRES_PASSWORD_FILE: /run/secrets/admin
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
-    secrets: [admin, migrator, app]
+    secrets: [admin, migrator, app, issuer]
     command: ["postgres","-c","listen_addresses=127.0.0.1","-c","max_connections=32","-c","shared_buffers=96MB"]
     healthcheck:
       test: ["CMD-SHELL", "PGPASSWORD=$$(cat /run/secrets/app) psql -X -h 127.0.0.1 -U life_app -d life_stage -Atqc 'select 1' | grep -qx 1"]
@@ -83,16 +83,28 @@ services:
       LIFE_WEB_ORIGIN: https://localhost:8443
       LIFE_TRUSTED_PROXY: 127.0.0.1
       LIFE_PROXY_SECRET_FILE: /run/secrets/proof
-      LIFE_PG_USER: life_migrator
-      LIFE_PG_PASSWORD_FILE: /run/secrets/migrator
+      LIFE_PG_USER: life_issuer
+      LIFE_PG_PASSWORD_FILE: /run/secrets/issuer
       LIFE_DELIVERY_DIR: /delivery
-    secrets: [migrator, proof]
+    secrets: [issuer, proof]
     volumes:
       - type: bind
         source: ${LIFE_SECRET_DIR:?required}/delivery
         target: /delivery
         bind: {create_host_path: false}
     command: ["admin","invite"]
+  browser:
+    <<: *node
+    profiles: [jobs]
+    image: sirius-life-browser:${LIFE_REVISION:?required}
+    environment: {HOME: /tmp, NODE_ENV: test}
+    secrets: [certificate]
+    init: true
+    cpus: 0.5
+    memswap_limit: 512m
+    shm_size: 64m
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m"]
+    entrypoint: ["node","deploy/browser.mjs"]
   proxy:
     <<: *node
     environment: {NODE_ENV: test}
@@ -112,9 +124,6 @@ services:
       LIFE_PROXY_SECRET_FILE: /run/secrets/proof
     secrets: [app, proof]
     <<: *node
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
     healthcheck:
       test: ["CMD","node","-e","if ((await fetch('http://127.0.0.1:8080/health/ready')).status !== 403) process.exit(1)","--input-type=module"]
       interval: 15s
@@ -125,6 +134,8 @@ networks:
 volumes:
   pgdata: {}
 secrets:
+  issuer:
+    file: ${LIFE_SECRET_DIR:?required}/issuer
   proof:
     file: ${LIFE_SECRET_DIR:?required}/proof
   certificate:
