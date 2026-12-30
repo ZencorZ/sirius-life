@@ -21,7 +21,13 @@ import { request, StaleTask } from "./data";
 import "./style.css";
 const pages = ["Сегодня", "Планы", "Календарь", "Хронология", "Дневник"];
 const icons = [Sun, ListChecks, CalendarDays, History, BookOpen];
-function Workspace({ profile }: { profile: string }) {
+function Workspace({
+  profile,
+  showAccess,
+}: {
+  profile: string;
+  showAccess: boolean;
+}) {
   const [tasks, setTasks] = useState<Task[]>([]),
     [page, go] = useState(0),
     [editing, edit] = useState<Task | null | undefined>(),
@@ -136,13 +142,15 @@ function Workspace({ profile }: { profile: string }) {
         <small>Остальные модули в разработке</small>
       </aside>
       <main>
-        <AccessPanel
-          sid={profile}
-          onChange={() => {
-            window.dispatchEvent(new Event("journal-refresh"));
-            run();
-          }}
-        />
+        {showAccess && (
+          <AccessPanel
+            sid={profile}
+            onChange={() => {
+              window.dispatchEvent(new Event("journal-refresh"));
+              run();
+            }}
+          />
+        )}
         <small>
           {now.toLocaleDateString("ru", {
             weekday: "long",
@@ -400,5 +408,9 @@ function Workspace({ profile }: { profile: string }) {
   );
 }
 createRoot(document.getElementById("root")!).render(
-  <Account>{(sid) => <Workspace key={sid} profile={sid} />}</Account>,
+  <Account>
+    {(sid, showAccess) => (
+      <Workspace showAccess={showAccess} key={sid} profile={sid} />
+    )}
+  </Account>,
 );

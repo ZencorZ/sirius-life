@@ -1,0 +1,297 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { embedded } from "./database";
+import { fixture } from "./fixture";
+import { server } from "./server";
+import { migrate } from "./migrations";
+import { digest, issue, revokeInvite, secret } from "./tokens";
+import { sessionIdentity } from "./auth";
+import { reserve } from "./throttle";
+import { deliver } from "./delivery";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+for (const pg of [false, true]) {
+  if (pg && !process.env.LIFE_PG_PASSWORD) continue;
+  test(
+    "Secure staging " +
+      (pg ? "PG" : "PGlite") +
+      " proxy, scoped sessions, invite race, restart and lockout",
+    async (t) => {
+      const f = pg ? await fixture() : undefined;
+      const path = ".tools/test-" + randomUUID();
+      const open = () => f?.open() ?? embedded(path);
+      let db = open();
+      await migrate(db);
+      // Exercise migration from pre-binding data without replacing account IDs.
+      const legacy = secret(),
+        legacySession = secret();
+      await db.query(
+        "INSERT INTO auth_tokens(token_hash,purpose,expires_at) VALUES($1,'invite',now()+interval '1 hour')",
+        [digest(legacy)],
+      );
+      const owner = (
+        await db.query<{ id: string }>(
+          "INSERT INTO users(login,password_hash) VALUES('old_account','unused') RETURNING id",
+        )
+      ).rows[0].id;
+      await db.query("INSERT INTO sessions(user_id,token_hash) VALUES($1,$2)", [
+        owner,
+        digest(legacySession),
+      ]);
+      await db.exec(
+        "DROP TABLE auth_limits; ALTER TABLE auth_tokens DROP COLUMN invite_login, DROP COLUMN revoked_at; ALTER TABLE sessions DROP COLUMN secure_web; DELETE FROM schema_migrations WHERE name='006.sql'",
+      );
+      await migrate(db);
+      await migrate(db, true);
+      assert.equal((await sessionIdentity(db, legacySession))?.id, owner);
+      assert.equal(await sessionIdentity(db, legacySession, true), undefined);
+      assert.equal(
+        (
+          await db.query(
+            "SELECT 1 FROM auth_tokens WHERE revoked_at IS NOT NULL AND token_hash=$1",
+            [digest(legacy)],
+          )
+        ).rows.length,
+        1,
+      );
+      const profile = {
+        origin: "https://life.example.test",
+        peer: "127.0.0.1" as const,
+        proof: secret(),
+      };
+      let app = await server(db, profile);
+      t.after(async () => {
+        await app.close();
+        await f?.drop();
+      });
+      const base = {
+        host: "life.example.test",
+        origin: profile.origin,
+        "x-forwarded-proto": "https",
+        "x-forwarded-for": "192.0.2.1",
+        "x-life-proxy": profile.proof,
+      };
+      function browser() {
+        const jar = new Map<string, string>();
+        let csrf = "",
+          sid = "";
+        async function call(
+          route: string,
+          payload?: object,
+          extra: Record<string, string> = {},
+          remoteAddress = "127.0.0.1",
+        ) {
+          const r = await app.inject({
+            url: "/api/" + route,
+            remoteAddress,
+            method: payload ? "POST" : "GET",
+            payload,
+            headers: {
+              ...base,
+              "x-csrf-token": csrf,
+              "x-session-id": sid,
+              cookie: [...jar].map(([k, v]) => k + "=" + v).join("; "),
+              ...extra,
+            },
+          });
+          for (const c of r.cookies) {
+            assert.ok(
+              c.name.startsWith("__Host-") &&
+                c.secure &&
+                c.httpOnly &&
+                c.sameSite === "Strict" &&
+                !c.domain &&
+                c.path === "/",
+            );
+            jar.set(c.name, c.value);
+          }
+          if (r.statusCode === 200 && route === "auth/csrf")
+            csrf = r.json().token;
+          if (r.statusCode === 200 && route === "auth/me") sid = r.json().sid;
+          assert.equal(r.headers["access-control-allow-origin"], undefined);
+          return r;
+        }
+        return { call, jar };
+      }
+      const a = browser(),
+        b = browser();
+      for (const bad of <Record<string, string>[]>[
+        { host: "untrusted.invalid" },
+        { origin: "null" },
+        { origin: "https://other.example.test" },
+        { "x-life-proxy": secret() },
+        { "x-forwarded-host": base.host },
+        { "x-forwarded-proto": "http" },
+        { "x-forwarded-for": "192.0.2.2, 192.0.2.3" },
+        { forwarded: "proto=https" },
+        { "x-real-ip": "192.0.2.1" },
+      ]) {
+        assert.equal(
+          (await a.call("auth/csrf", undefined, bad)).statusCode,
+          403,
+        );
+      }
+      assert.equal(
+        (await a.call("auth/csrf", undefined, {}, "192.0.2.1")).statusCode,
+        403,
+      );
+      for (const c of [a, b]) {
+        assert.equal((await c.call("auth/csrf")).statusCode, 200);
+        assert.ok(c.jar.has("__Host-life-csrf"));
+      }
+      const login = "fixture",
+        password = secret();
+      const dir = await mkdtemp(join(tmpdir(), "life-invite-"));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      if (!process.getuid)
+        await assert.rejects(
+          deliver(db, "invite", login, dir, true),
+          /Private Linux/,
+        );
+      await deliver(db, "invite", login, dir, false);
+      const invite = await readFile(join(dir, "invite.secret"), "utf8");
+      assert.equal(Buffer.from(invite, "base64url").length, 32);
+      await assert.rejects(deliver(db, "invite", login, dir, false));
+      const stored = (
+        await db.query("SELECT * FROM auth_tokens WHERE invite_login=$1", [
+          login,
+        ])
+      ).rows;
+      assert.ok(
+        stored.length === 1 &&
+          stored[0].token_hash === digest(invite) &&
+          !JSON.stringify(stored).includes(invite),
+      );
+      const signup = { login, password, token: invite };
+      await revokeInvite(db, login);
+      assert.equal((await a.call("auth/register", signup)).statusCode, 400);
+      signup.token = await issue(db, login.toUpperCase());
+      assert.equal(
+        (await a.call("auth/register", { ...signup, login: "another" }))
+          .statusCode,
+        400,
+      );
+      for (const bad of <Record<string, string>[]>[
+        { origin: "" },
+        { "x-csrf-token": "invalid" },
+      ])
+        assert.equal(
+          (await a.call("auth/register", signup, bad)).statusCode,
+          403,
+        );
+      const race = await Promise.all([
+        a.call("auth/register", signup),
+        b.call("auth/register", signup),
+      ]);
+      assert.deepEqual(race.map((r) => r.statusCode).sort(), [204, 400]);
+      const [winner, other] = race[0].statusCode === 204 ? [a, b] : [b, a];
+      const token = winner.jar.get("__Host-life");
+      assert.ok(token);
+      assert.equal(await sessionIdentity(db, token), undefined);
+      assert.equal((await winner.call("auth/me")).json().showAccess, false);
+      assert.equal((await winner.call("access")).statusCode, 404);
+      await winner.call("auth/csrf");
+      assert.equal(
+        (await winner.call("access", { action: "approve", id: randomUUID() }))
+          .statusCode,
+        404,
+      );
+      const entry = (
+        await winner.call("journal", {
+          action: "create",
+          day: "2026-03-07",
+          text: "Synthetic",
+          key: randomUUID(),
+        })
+      ).json();
+      const remove = (
+        await winner.call("journal", {
+          action: "propose_delete",
+          id: entry.id,
+          key: randomUUID(),
+          version: 1,
+        })
+      ).json();
+      const approval = {
+        target: "journal",
+        action: "approve",
+        id: remove.proposal,
+      };
+      assert.equal(
+        (await winner.call("journal/decision", approval)).statusCode,
+        200,
+      );
+      assert.equal(
+        (await winner.call("journal/decision", approval)).statusCode,
+        409,
+      );
+      assert.equal((await other.call("auth/me")).statusCode, 401);
+      const errors = await Promise.all(
+        ["fixture", "unknown"].map((login) =>
+          other.call("auth/login", { login, password: secret() }),
+        ),
+      );
+      assert.ok(
+        errors.every((r) => r.statusCode === 401 && r.body === errors[0].body),
+      );
+      for (let i = 0; i < 4; i++)
+        assert.equal(
+          (await other.call("auth/login", { login, password: secret() }))
+            .statusCode,
+          401,
+        );
+      const ipKey = "login:ip:192.0.2.7";
+      for (let i = 0; i < 30; i++) assert.ok(await reserve(db, ipKey, 30));
+      await app.close();
+      db = open();
+      app = await server(db, profile);
+      assert.equal((await winner.call("auth/me")).statusCode, 200);
+      await other.call("auth/csrf");
+      assert.equal(
+        (
+          await other.call(
+            "auth/login",
+            { login, password },
+            { "x-forwarded-for": "192.0.2.5" },
+          )
+        ).statusCode,
+        429,
+      );
+      assert.equal(
+        (
+          await other.call(
+            "auth/login",
+            { login: "fresh_user", password },
+            { "x-forwarded-for": "192.0.2.7" },
+          )
+        ).statusCode,
+        429,
+      );
+      await db.exec(
+        "UPDATE auth_limits SET until_at=now()-interval '1 second'",
+      );
+      assert.equal(
+        (await other.call("auth/login", { login, password })).statusCode,
+        204,
+      );
+      await winner.call("auth/csrf");
+      assert.equal((await winner.call("auth/logout-all", {})).statusCode, 204);
+      assert.equal((await other.call("auth/me")).statusCode, 401);
+      const attempts = await Promise.all(
+        Array.from({ length: 12 }, () => reserve(db, "race", 5)),
+      );
+      assert.equal(attempts.filter(Boolean).length, 5);
+      const logs = JSON.stringify(
+        (await db.query("SELECT * FROM auth_audit")).rows,
+      );
+      assert.ok(
+        [password, invite, signup.token, profile.proof, token, login].every(
+          (v) => !logs.includes(v),
+        ),
+      );
+    },
+  );
+}

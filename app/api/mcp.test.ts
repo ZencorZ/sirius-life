@@ -19,7 +19,7 @@ const fixtureDb = process.argv.includes("--embedded")
   : await fixture();
 const path = ".tools/test-" + crypto.randomUUID();
 const open = () => fixtureDb?.open() ?? embedded(path);
-const codes = await invites(open(), 2);
+const codes = await invites(open(), ["bravo", "alpha"]);
 const db = open();
 const { app, url } = await start(0, db);
 const { issuer, resource, close } = await launch(db, app, 55722, 55723);
@@ -323,7 +323,12 @@ try {
   await p.getByText("Применить мой черновик").waitFor();
   assert.equal(await text.inputValue(), "Browser draft");
   await click("Применить мой черновик");
-  await p.getByText("Browser draft", { exact: true }).waitFor();
+  // A textarea can match the draft before the save commits. Wait for the rendered record.
+  await text.waitFor({ state: "hidden" });
+  await p
+    .locator(".note")
+    .getByText("Browser draft", { exact: true })
+    .waitFor();
   assert.equal(
     (await jr.call("journal_get", { id: eid })).structuredContent?.text,
     "Browser draft",

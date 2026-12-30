@@ -11,7 +11,7 @@ const identifier = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/);
 // This build is deliberately limited to isolated loopback staging.
 const settings = z.object({
   NODE_ENV: z.literal("test"),
-  LIFE_MODE: z.literal("server"),
+  LIFE_MODE: z.enum(["server", "secure-staging"]),
   LIFE_BIND_HOST: z.literal("127.0.0.1"),
   LIFE_PORT: port,
   LIFE_PG_HOST: z.literal("127.0.0.1"),
@@ -32,7 +32,29 @@ export async function runtimeConfig(env: NodeJS.ProcessEnv) {
   );
   if (!password.trim() || /[\r\n\0]/.test(password))
     throw Error("Invalid database password file");
+  let proxy;
+  if (c.LIFE_MODE === "secure-staging") {
+    const origin = env.LIFE_WEB_ORIGIN ?? "";
+    const file = env.LIFE_PROXY_SECRET_FILE ?? "";
+    if (
+      env.LIFE_TRUSTED_PROXY !== "127.0.0.1" ||
+      !isAbsolute(file) ||
+      !/^https:\/\/[a-z0-9.-]+(:[1-9]\d{0,4})?$/.test(origin) ||
+      new URL(origin).origin !== origin
+    )
+      throw Error("Invalid proxy settings");
+    const proof = (await readFile(file, "utf8")).replace(/\r?\n$/, "");
+    if (!/^[\w-]{43}$/.test(proof) || proof === password)
+      throw Error("Invalid proxy proof");
+    proxy = { origin, proof, peer: "127.0.0.1" as const };
+  } else if (
+    ["LIFE_WEB_ORIGIN", "LIFE_PROXY_SECRET_FILE", "LIFE_TRUSTED_PROXY"].some(
+      (key) => env[key] !== undefined,
+    )
+  )
+    throw Error("Unexpected proxy settings");
   return {
+    proxy,
     host: c.LIFE_BIND_HOST,
     port: c.LIFE_PORT,
     pg: {

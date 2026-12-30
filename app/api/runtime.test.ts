@@ -45,6 +45,32 @@ test("server settings reject production, external hosts, implicit modes and miss
   ]) {
     await assert.rejects(runtimeConfig({ ...env, ...bad }));
   }
+  const proof = resolve(dir, "proof");
+  await writeFile(proof, (await import("./tokens")).secret());
+  const secure = {
+    ...env,
+    LIFE_MODE: "secure-staging",
+    LIFE_WEB_ORIGIN: "https://life.example.test",
+    LIFE_TRUSTED_PROXY: "127.0.0.1",
+    LIFE_PROXY_SECRET_FILE: proof,
+  };
+  try {
+    assert.equal(
+      (await runtimeConfig(secure)).proxy?.origin,
+      secure.LIFE_WEB_ORIGIN,
+    );
+    for (const bad of [
+      { LIFE_WEB_ORIGIN: "http://life.example.test" },
+      { LIFE_WEB_ORIGIN: "https://life.example.test/path" },
+      { LIFE_TRUSTED_PROXY: "*" },
+      { LIFE_PROXY_SECRET_FILE: file },
+      { LIFE_MCP_ENABLED: "true" },
+      { NODE_ENV: "production" },
+    ])
+      await assert.rejects(runtimeConfig({ ...secure, ...bad }));
+  } finally {
+    await unlink(proof);
+  }
   await writeFile(file, "\n");
   await assert.rejects(runtimeConfig(env));
 });

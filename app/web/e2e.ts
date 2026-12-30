@@ -7,7 +7,12 @@ import { start } from "../api/start";
 import { fixture } from "../api/fixture";
 const pg = process.argv.includes("--postgres") ? await fixture() : undefined;
 const path = ".tools/test-" + crypto.randomUUID();
-const codes = await invites(pg?.open() ?? embedded(path), 4);
+const codes = await invites(pg?.open() ?? embedded(path), [
+  "isolated_b",
+  "test_360",
+  "test_390",
+  "test_1440",
+]);
 const { app, url } = await start(0, pg?.open() ?? path);
 try {
   const browser = await chromium.launch({ channel: "msedge" });

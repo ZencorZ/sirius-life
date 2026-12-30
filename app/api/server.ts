@@ -1,3 +1,4 @@
+import { validWebRequest, type ProxyProfile } from "./web-policy";
 import { journalRoutes } from "./journal";
 import { auth, identity } from "./auth";
 import Fastify from "fastify";
@@ -7,8 +8,9 @@ import { z } from "zod";
 import { command } from "@life/contracts";
 import { TaskService } from "./task-service";
 import { access } from "./access";
-export async function server(path?: string | Database) {
+export async function server(path?: string | Database, proxy?: ProxyProfile) {
   if (process.env.NODE_ENV === "production") throw Error("Dev only");
+  if (proxy && typeof path !== "object") throw Error("Database required");
   const db = typeof path === "object" ? path : embedded(path);
 
   try {
@@ -22,12 +24,7 @@ export async function server(path?: string | Database) {
   app.addHook("onRequest", async (req, res) => {
     res.header("Cache-Control", "no-store");
     res.header("Content-Security-Policy", "frame-ancestors 'none'");
-    if (
-      !/^127\.0\.0\.1(:\d+)?$/.test(req.headers.host ?? "") ||
-      (req.headers.origin &&
-        req.headers.origin !== "http://" + req.headers.host)
-    )
-      return res.code(403).send();
+    if (!validWebRequest(req, proxy)) return res.code(403).send();
   });
   app.setErrorHandler((error: any, _, res) => {
     res.status(error.statusCode ?? 500).send({ error: "request failed" });
@@ -41,8 +38,8 @@ export async function server(path?: string | Database) {
       return res.code(503).send();
     }
   });
-  await auth(app, db);
-  access(app, db);
+  await auth(app, db, !!proxy);
+  if (!proxy) access(app, db);
   journalRoutes(app, db);
   const tasks = new TaskService(db);
   app.route({

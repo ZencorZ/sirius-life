@@ -21,7 +21,7 @@ export function authChecks(pg: boolean) {
       b = client(app),
       peer = client(app);
     const input = { login: "synthetic_a", password: secret() },
-      signup = { ...input, token: await issue(db) };
+      signup = { ...input, token: await issue(db, input.login) };
     const status = async (r: ReturnType<typeof a.call>, n: number) =>
       assert.equal((await r).statusCode, n);
     for (const c of [a, b, peer]) await c.call("auth/csrf");
@@ -44,7 +44,7 @@ export function authChecks(pg: boolean) {
     const me = (await a.call("auth/me")).json();
     await a.call("auth/csrf");
     await status(b.call("auth/register", { ...signup, login: "another" }), 400);
-    const expired = await issue(db);
+    const expired = await issue(db, "another");
     await db.query(
       "UPDATE auth_tokens SET expires_at=now()-interval '1 minute' WHERE token_hash=$1",
       [digest(expired)],
@@ -57,7 +57,7 @@ export function authChecks(pg: boolean) {
       b.call("auth/register", {
         login: "synthetic_b",
         password: secret(),
-        token: await issue(db),
+        token: await issue(db, "synthetic_b"),
       }),
       204,
     );
@@ -113,7 +113,7 @@ export function authChecks(pg: boolean) {
     await a.call("auth/me");
     const reset = {
       ...input,
-      token: await issue(db, input.login),
+      token: await issue(db, input.login, "reset"),
       password: secret(),
     };
     await peer.call("auth/csrf");

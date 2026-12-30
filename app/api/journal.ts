@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { FastifyInstance } from "fastify";
 import {
   journalCommand,
@@ -214,6 +215,7 @@ export async function decide(
   owner: string,
   id: string,
   action: "approve" | "reject",
+  localOnly = false,
 ) {
   const proposal = (
     await tx.query<{
@@ -225,7 +227,7 @@ export async function decide(
       [owner, id],
     )
   ).rows[0];
-  if (!proposal) return false;
+  if (!proposal || (localOnly && proposal.grant_id !== null)) return false;
   const { grant_id, entry_id, version } = proposal;
   await lock(tx, owner);
   const client = grant_id
@@ -274,6 +276,23 @@ export async function decide(
   return true;
 }
 export function journalRoutes(app: FastifyInstance, db: Database) {
+  const decision = z.strictObject({
+    target: z.literal("journal"),
+    action: z.enum(["approve", "reject"]),
+    id: z.uuid(),
+  });
+  app.post("/api/journal/decision", async (req, res) => {
+    const me = await identity(db, req);
+    if (!me || req.headers["x-session-id"] !== me.sid)
+      return res.code(401).send();
+    const parsed = decision.safeParse(req.body);
+    if (!parsed.success) return res.code(400).send();
+    const { id, action } = parsed.data;
+    const ok = await db.transaction((tx) =>
+      decide(tx, me.id, id, action, true),
+    );
+    return ok ? { ok } : res.code(409).send();
+  });
   const service = new JournalService(db);
   app.route({
     url: "/api/journal",
