@@ -1,3 +1,4 @@
+import { journalRoutes } from "./journal";
 import { auth, identity } from "./auth";
 import Fastify from "fastify";
 import { embedded, type Database } from "./database";
@@ -42,6 +43,7 @@ export async function server(path?: string | Database) {
   });
   await auth(app, db);
   access(app, db);
+  journalRoutes(app, db);
   const tasks = new TaskService(db);
   app.route({
     method: ["GET", "POST"],

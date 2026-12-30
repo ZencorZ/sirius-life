@@ -1,3 +1,4 @@
+import { JournalService, journalScopes } from "./journal";
 import { createServer, type IncomingMessage } from "node:http";
 import { generateKeyPairSync } from "node:crypto";
 import Provider, { errors } from "oidc-provider";
@@ -5,23 +6,39 @@ import type { Database } from "./database";
 import type { FastifyInstance } from "fastify";
 import { sessionIdentity } from "./auth";
 import { secret, digest } from "./tokens";
-import { TaskService, scopes, record, authorized } from "./task-service";
+import {
+  TaskService,
+  scopes as taskScopes,
+  record,
+  authorized,
+} from "./task-service";
 import { serveTasks } from "./tools";
 export const client = "sirius-local",
   callback = "http://localhost:5190/callback";
+const scopes = [...taskScopes, ...journalScopes];
 const labels = [
   "Чтение задач",
   "Создание и изменение задач",
   "Предложения удаления с подтверждением в приложении",
+  "Чтение дневника и настроения",
+  "Запись дневника и настроения",
+  "Предложения удаления записей дневника",
 ];
-export async function launch(db: Database, app: FastifyInstance, port = 5174) {
+export async function launch(
+  db: Database,
+  app: FastifyInstance,
+  port = 5174,
+  callbackPort = 5190,
+) {
   if (process.env.NODE_ENV === "production") throw Error("Dev only");
+  const callback = "http://localhost:" + callbackPort + "/callback";
   const host = "127.0.0.1:" + port,
     issuer = "http://" + host,
     resource = issuer + "/mcp";
   const metadata = issuer + "/.well-known/oauth-protected-resource/mcp";
   const csrf = secret(),
-    service = new TaskService(db);
+    service = new TaskService(db),
+    journal = new JournalService(db);
   // Only this issuer can resolve its opaque access tokens. Keys never leave this process.
   const provider = new Provider(issuer, {
     jwks: {
@@ -152,10 +169,10 @@ export async function launch(db: Database, app: FastifyInstance, port = 5174) {
         }
         if (
           !Number.isInteger(Number(req.headers["content-length"])) ||
-          Number(req.headers["content-length"]) > 16384
+          Number(req.headers["content-length"]) > 32768
         )
           return end(413);
-        return await serveTasks(req, res, actor, service);
+        return await serveTasks(req, res, actor, service, journal);
       }
       if (path?.startsWith("/consent/")) {
         const i = await provider.interactionDetails(req, res);
