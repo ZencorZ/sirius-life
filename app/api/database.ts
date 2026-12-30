@@ -25,12 +25,36 @@ export function postgres(schema = "public"): Database {
     !/^(public|test_[a-f0-9]{32})$/.test(schema)
   )
     throw Error("Invalid local PostgreSQL configuration");
+  return connectPostgres(
+    {
+      host: "127.0.0.1",
+      port,
+      user: "sirius_dev",
+      database: "sirius_dev",
+      password,
+    },
+    schema,
+  );
+}
+export function connectPostgres(
+  connection: {
+    host: "127.0.0.1";
+    port: number;
+    user: string;
+    database: string;
+    password: string;
+  },
+  schema = "public",
+): Database {
+  if (
+    process.env.NODE_ENV === "production" ||
+    connection.host !== "127.0.0.1" ||
+    !/^(public|test_[a-f0-9]{32})$/.test(schema)
+  )
+    throw Error("Local PostgreSQL only");
   const pool = new Pool({
-    host: "127.0.0.1",
-    port,
-    user: "sirius_dev",
-    database: "sirius_dev",
-    password,
+    ...connection,
+    statement_timeout: 15000,
     options: "-c search_path=" + schema + " -c DateStyle=ISO,YMD",
     connectionTimeoutMillis: 5000,
     max: 8,

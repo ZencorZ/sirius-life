@@ -1,0 +1,72 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import { runtimeConfig } from "./runtime-config";
+import { embedded } from "./database";
+import { server } from "./server";
+import { migrate } from "./migrations";
+import { mkdtemp, writeFile, unlink, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+
+test("server settings reject production, external hosts, implicit modes and missing credentials", async (t) => {
+  const dir = await mkdtemp(resolve(tmpdir(), "life-runtime-"));
+  const file = resolve(dir, "credential");
+  await writeFile(file, "synthetic\n");
+  t.after(async () => {
+    await unlink(file);
+    await rmdir(dir);
+  });
+  const env = {
+    NODE_ENV: "test",
+    LIFE_MODE: "server",
+    LIFE_BIND_HOST: "127.0.0.1",
+    LIFE_PORT: "49001",
+    LIFE_PG_HOST: "127.0.0.1",
+    LIFE_PG_PORT: "49002",
+    LIFE_PG_USER: "life",
+    LIFE_PG_DATABASE: "life",
+    LIFE_PG_PASSWORD_FILE: file,
+    LIFE_MCP_ENABLED: "false",
+  };
+  const config = await runtimeConfig(env);
+  assert.equal(config.port, 49001);
+  assert.equal(config.pg.password, "synthetic");
+  for (const key of Object.keys(env))
+    await assert.rejects(runtimeConfig({ ...env, [key]: undefined }));
+  for (const bad of [
+    { NODE_ENV: "production" },
+    { LIFE_MODE: "local" },
+    { LIFE_BIND_HOST: "0.0.0.0" },
+    { LIFE_PG_HOST: "remote" },
+    { LIFE_PG_PASSWORD: "conflict" },
+    { LIFE_PORT: "0" },
+    { LIFE_PG_PORT: "65536" },
+    { LIFE_MCP_ENABLED: "true" },
+  ]) {
+    await assert.rejects(runtimeConfig({ ...env, ...bad }));
+  }
+  await writeFile(file, "\n");
+  await assert.rejects(runtimeConfig(env));
+});
+test("liveness survives schema drift, readiness fails closed without repairing or leaking", async (t) => {
+  const db = embedded();
+  await migrate(db);
+  const app = await server(db);
+  t.after(() => app.close());
+  const get = async (path: string, status: number, host = "127.0.0.1") => {
+    const r = await app.inject({
+      method: "GET",
+      url: "/health/" + path,
+      headers: { host },
+    });
+    assert.equal(r.statusCode, status);
+    assert.equal(r.body, "");
+  };
+  await get("live", 204);
+  await get("ready", 204);
+  await get("ready", 403, "untrusted.invalid");
+  await db.query("UPDATE schema_migrations SET digest='unexpected'");
+  await get("ready", 503);
+  await get("live", 204);
+  await assert.rejects(migrate(db, true), /history mismatch/);
+});

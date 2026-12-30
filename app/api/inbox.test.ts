@@ -32,7 +32,26 @@ for (const mode of ["embedded", "postgres"]) {
         "INSERT INTO tasks(owner_id,id,title,day,show_on_calendar) VALUES($1,$2,'legacy','2025-03-11',false)",
         [owner, key()],
       );
+      await db.query(
+        "INSERT INTO journal_entries(owner_id,day,body,version) VALUES($1,'2025-03-11','legacy note',3)",
+        [owner],
+      );
+      await db.query(
+        "INSERT INTO mcp_grants(id,owner_id,client,scopes,expires,interaction_hash) VALUES('legacy',$1,'local',ARRAY['tasks:read','journal:write'],now()+interval '1 hour','legacy')",
+        [owner],
+      );
+      const snapshot = async () =>
+        (
+          await db.query(
+            "SELECT j.id,j.day,j.body,j.version,g.id AS grant_id,g.client,g.scopes,g.expires,g.revoked FROM journal_entries j JOIN mcp_grants g USING(owner_id) WHERE j.owner_id=$1",
+            [owner],
+          )
+        ).rows;
+      const before = await snapshot();
+      assert.equal(before.length, 1);
+      await assert.rejects(migrate(db, true), /migrate/);
       await migrate(db);
+      assert.deepEqual(await snapshot(), before);
       await migrate(db, true);
       assert.equal(
         (await db.query("SELECT title FROM tasks WHERE details IS NULL"))

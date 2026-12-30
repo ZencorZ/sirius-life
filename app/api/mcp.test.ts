@@ -323,7 +323,10 @@ try {
   await p.getByText("Применить мой черновик").waitFor();
   assert.equal(await text.inputValue(), "Browser draft");
   await click("Применить мой черновик");
-  await p.getByText("Browser draft", { exact: true }).waitFor();
+  await p
+    .locator(".diary .note")
+    .getByText("Browser draft", { exact: true })
+    .waitFor();
   assert.equal(
     (await jr.call("journal_get", { id: eid })).structuredContent?.text,
     "Browser draft",
