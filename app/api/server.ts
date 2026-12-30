@@ -1,4 +1,5 @@
 import { validWebRequest, type ProxyProfile } from "./web-policy";
+import { inboxRoutes } from "./inbox";
 import { journalRoutes } from "./journal";
 import { auth, identity } from "./auth";
 import Fastify from "fastify";
@@ -41,6 +42,7 @@ export async function server(path?: string | Database, proxy?: ProxyProfile) {
   await auth(app, db, !!proxy);
   if (!proxy) access(app, db);
   journalRoutes(app, db);
+  inboxRoutes(app, db);
   const tasks = new TaskService(db);
   app.route({
     method: ["GET", "POST"],

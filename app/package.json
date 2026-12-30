@@ -8,6 +8,7 @@
     "contracts"
   ],
   "scripts": {
+    "test:inbox": "tsx --test api/inbox.test.ts",
     "build:server": "tsc && node build-server.mjs",
     "server": "node dist/runtime.mjs serve",
     "server:migrate": "node dist/runtime.mjs migrate",

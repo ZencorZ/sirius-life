@@ -1,3 +1,5 @@
+import { InboxView } from "./inbox";
+import { Inbox } from "lucide-react";
 import { Journal } from "./journal";
 import "./journal.css";
 import { AccessPanel } from "./access";
@@ -19,7 +21,14 @@ import {
 import { localDay, type Task, type Command } from "@life/contracts";
 import { request, StaleTask } from "./data";
 import "./style.css";
-const pages = ["Сегодня", "Планы", "Календарь", "Хронология", "Дневник"];
+const pages = [
+  "Сегодня",
+  "Планы",
+  "Календарь",
+  "Хронология",
+  "Дневник",
+  "Входящие",
+];
 const icons = [Sun, ListChecks, CalendarDays, History, BookOpen];
 function Workspace({
   profile,
@@ -125,13 +134,16 @@ function Workspace({
           <Sparkle /> Sirius Life
         </strong>
         <nav>
-          {pages.map((p, i) => {
+          {pages.slice(0, 5).map((p, i) => {
             const Icon = icons[i];
             return (
               <button
                 key={p}
                 className={i === page ? "on" : ""}
-                onClick={() => go(i)}
+                onClick={() => {
+                  if (page === 5 && i < 4 && !busy) void run();
+                  go(i);
+                }}
               >
                 <Icon />
                 {p}
@@ -142,15 +154,24 @@ function Workspace({
         <small>Остальные модули в разработке</small>
       </aside>
       <main>
-        {showAccess && (
-          <AccessPanel
-            sid={profile}
-            onChange={() => {
-              window.dispatchEvent(new Event("journal-refresh"));
-              run();
-            }}
-          />
-        )}
+        <div className="ibNav">
+          {showAccess && (
+            <AccessPanel
+              sid={profile}
+              onChange={() => {
+                window.dispatchEvent(new Event("journal-refresh"));
+                run();
+              }}
+            />
+          )}
+          <button
+            aria-current={page === 5 ? "page" : undefined}
+            onClick={() => go(5)}
+          >
+            <Inbox />
+            Входящие
+          </button>
+        </div>
         <small>
           {now.toLocaleDateString("ru", {
             weekday: "long",
@@ -172,8 +193,17 @@ function Workspace({
             </button>
           )}
         </header>
+        <InboxView
+          sid={profile}
+          page={page}
+          go={go}
+          changed={() => {
+            window.dispatchEvent(new Event("journal-refresh"));
+            void run();
+          }}
+        />
         <Journal sid={profile} page={page} today={today} />
-        {page !== 4 && (
+        {page < 4 && (
           <>
             {page === 2 && (
               <section>
@@ -287,6 +317,9 @@ function Workspace({
                       defaultValue={editing?.title}
                     />
                   </label>
+                  {editing?.details && (
+                    <p className="taskDetails">{editing.details}</p>
+                  )}
                   <label>
                     Дата
                     <input

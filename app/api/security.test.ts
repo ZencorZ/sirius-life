@@ -1,3 +1,4 @@
+import { hash } from "argon2";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -25,6 +26,19 @@ for (const pg of [false, true]) {
       const open = () => f?.open() ?? embedded(path);
       let db = open();
       await migrate(db);
+      await db.exec(
+        "DROP TABLE auth_limits; ALTER TABLE auth_tokens DROP COLUMN invite_login, DROP COLUMN revoked_at; ALTER TABLE sessions DROP COLUMN secure_web; DELETE FROM schema_migrations WHERE name='006.sql'",
+      );
+      const oldPassword = secret();
+      const history = async () =>
+        (
+          await db.query<{ name: string }>(
+            "SELECT name FROM schema_migrations ORDER BY name",
+          )
+        ).rows.map((r) => r.name);
+      const previous = ["001.sql", "002.sql", "003.sql", "004.sql", "005.sql"];
+      assert.deepEqual(await history(), previous);
+      assert.equal((await db.query("SELECT 1 FROM users")).rows.length, 0);
       // Exercise migration from pre-binding data without replacing account IDs.
       const legacy = secret(),
         legacySession = secret();
@@ -34,16 +48,51 @@ for (const pg of [false, true]) {
       );
       const owner = (
         await db.query<{ id: string }>(
-          "INSERT INTO users(login,password_hash) VALUES('old_account','unused') RETURNING id",
+          "INSERT INTO users(login,password_hash) VALUES('old_account',$1) RETURNING id",
+          [await hash(oldPassword)],
         )
       ).rows[0].id;
       await db.query("INSERT INTO sessions(user_id,token_hash) VALUES($1,$2)", [
         owner,
         digest(legacySession),
       ]);
-      await db.exec(
-        "DROP TABLE auth_limits; ALTER TABLE auth_tokens DROP COLUMN invite_login, DROP COLUMN revoked_at; ALTER TABLE sessions DROP COLUMN secure_web; DELETE FROM schema_migrations WHERE name='006.sql'",
+      await db.query(
+        "INSERT INTO tasks(owner_id,id,title,day,show_on_calendar,details) VALUES($1,$2,'legacy task','2026-03-07',true,'details')",
+        [owner, randomUUID()],
       );
+      await db.query(
+        "INSERT INTO journal_entries(owner_id,day,body,version) VALUES($1,'2026-03-07','legacy journal',2)",
+        [owner],
+      );
+      await db.query("INSERT INTO journal_moods VALUES($1,'2026-03-07',3,2)", [
+        owner,
+      ]);
+      const item = randomUUID();
+      await db.query(
+        "INSERT INTO inbox_items(owner_id,id,body,version) VALUES($1,$2,'legacy inbox',3)",
+        [owner, item],
+      );
+      await db.query(
+        "INSERT INTO mcp_grants(id,owner_id,client,scopes,expires,interaction_hash) VALUES('preserved',$1,'local',ARRAY['tasks:read','journal:read','inbox:read'],now()+interval '1 hour','fixture')",
+        [owner],
+      );
+      const snapshot = async () => {
+        const data = await db.query(
+          `SELECT to_jsonb(u) AS account,to_jsonb(s)-'secure_web' AS session,
+         to_jsonb(t) AS task,to_jsonb(j) AS journal,to_jsonb(m) AS mood,to_jsonb(i) AS inbox,to_jsonb(g) AS permission
+         FROM users u JOIN sessions s ON s.user_id=u.id JOIN tasks t ON t.owner_id=u.id
+         JOIN journal_entries j ON j.owner_id=u.id JOIN journal_moods m ON m.owner_id=u.id
+         JOIN inbox_items i ON i.owner_id=u.id JOIN mcp_grants g ON g.owner_id=u.id WHERE u.id=$1`,
+          [owner],
+        );
+        assert.equal(data.rows.length, 1);
+        return digest(JSON.stringify(data.rows));
+      };
+      const before = await snapshot();
+      await assert.rejects(migrate(db, true), /migrate/);
+      await migrate(db);
+      assert.deepEqual(await history(), [...previous, "006.sql"]);
+      assert.equal(await snapshot(), before);
       await migrate(db);
       await migrate(db, true);
       assert.equal((await sessionIdentity(db, legacySession))?.id, owner);
@@ -188,6 +237,19 @@ for (const pg of [false, true]) {
       ]);
       assert.deepEqual(race.map((r) => r.statusCode).sort(), [204, 400]);
       const [winner, other] = race[0].statusCode === 204 ? [a, b] : [b, a];
+      const existing = browser();
+      await existing.call("auth/csrf");
+      assert.equal(
+        (
+          await existing.call("auth/login", {
+            login: "old_account",
+            password: oldPassword,
+          })
+        ).statusCode,
+        204,
+      );
+      assert.equal((await existing.call("auth/me")).json().id, owner);
+      assert.ok((await existing.call("inbox")).body.includes(item));
       const token = winner.jar.get("__Host-life");
       assert.ok(token);
       assert.equal(await sessionIdentity(db, token), undefined);
@@ -197,6 +259,18 @@ for (const pg of [false, true]) {
       assert.equal(
         (await winner.call("access", { action: "approve", id: randomUUID() }))
           .statusCode,
+        404,
+      );
+      assert.ok(!(await winner.call("inbox")).body.includes(item));
+      assert.equal(
+        (
+          await winner.call("inbox", {
+            action: "archive",
+            id: item,
+            key: randomUUID(),
+            version: 3,
+          })
+        ).statusCode,
         404,
       );
       const entry = (

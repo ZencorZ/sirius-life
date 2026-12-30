@@ -1,0 +1,102 @@
+.inbox {
+  overflow-wrap: anywhere;
+}
+.inbox form,
+.inbox label {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  text-align: left;
+}
+.inbox form h2 {
+  margin: 0;
+}
+.inbox label span,
+.ibActions,
+.ibChoices,
+.ibNav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ibNav,
+.ibActions {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.ibNav details[open] {
+  width: 100%;
+}
+.inbox textarea,
+.inbox input:not([type="checkbox"]) {
+  border: 1px solid #c8d8d1;
+  background: #fbfcfb;
+  color: inherit;
+  border-radius: 12px;
+  padding: 11px 12px;
+  font: inherit;
+  line-height: 1.45;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  resize: vertical;
+}
+.inbox .capture {
+  padding: 16px;
+  background: linear-gradient(115deg, #fff, #f6fbf8);
+}
+.capture label span {
+  font-weight: 600;
+}
+.ibText,
+.taskDetails {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.ibChoices {
+  flex-wrap: wrap;
+}
+.ibChoices button {
+  background: #edf5f1;
+  justify-content: center;
+}
+.ibChoices button:hover {
+  background: #d8ece3;
+}
+.ibCard[aria-current="true"] {
+  border-color: #10695e;
+}
+.inbox button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+.inbox button:focus-visible,
+.ibNav button:focus-visible {
+  outline: 3px solid #265c88;
+  outline-offset: 2px;
+}
+.inbox [role="alert"] {
+  color: #86331c;
+}
+.taskDetails {
+  width: 100%;
+  color: #435c61;
+}
+@media (max-width: 600px) {
+  .ibChoices {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .ibChoices button {
+    font-size: 14px;
+    gap: 5px;
+    padding: 7px 3px;
+  }
+  .ibNav button {
+    padding-inline: 3px;
+  }
+  .inbox section {
+    padding: 14px;
+  }
+}
