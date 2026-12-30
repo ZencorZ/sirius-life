@@ -227,6 +227,7 @@ try {
         if (!remaining) await first.click();
         p.once("dialog", (d) => d.accept());
         await click("Удалить запись");
+        await (remaining ? second : first).waitFor({ state: "detached" });
         await p
           .locator(".dayMark summary")
           .filter({ hasText: remaining ? "Отлично" : "Нет данных" })
