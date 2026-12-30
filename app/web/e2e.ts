@@ -55,7 +55,10 @@ try {
         assert.equal(await p.getByText("Sample").count(), 0);
         login = "isolated_b";
         await enter(p, true);
-        await p.getByText("Нет данных").waitFor();
+        await p
+          .locator("main > section")
+          .filter({ hasText: "Нет данных" })
+          .waitFor();
         await click("Задача");
         await p.getByLabel("Название").fill("Only B");
         await click("Сохранить");
@@ -139,19 +142,119 @@ try {
       await p.getByLabel("В календаре").uncheck();
       await p.getByLabel("Дата", { exact: true }).fill("2035-02-01");
       await click("Сохранить");
-      await p.getByText("Нет данных").waitFor();
+      await p
+        .locator("main > section")
+        .filter({ hasText: "Нет данных" })
+        .waitFor();
       await click("Планы");
       await click("Выполнить");
       await click("Хронология");
       await p.getByText("Sample").waitFor();
       await fits();
       await click("Вернуть в планы");
-      await p.getByText("Нет данных").waitFor();
+      await p
+        .locator("main > section")
+        .filter({ hasText: "Нет данных" })
+        .waitFor();
       await click("Планы");
       await p.getByText("Sample").click();
       p.once("dialog", (d) => d.accept());
       await click("Удалить");
-      await p.getByText("Нет данных").waitFor();
+      await p
+        .locator("main > section")
+        .filter({ hasText: "Нет данных" })
+        .waitFor();
+
+      await click("Сегодня");
+      if (width === 360) {
+        await p.locator(".dayMark summary").click();
+        await p.getByLabel("Общая отметка дня").selectOption("2");
+        await p
+          .locator(".dayMark summary")
+          .filter({ hasText: "Ровно" })
+          .waitFor();
+      }
+      await click("Запись");
+      const body = p.getByLabel("Текст записи");
+      await body.fill("Заметка " + width);
+      await p.getByLabel("Настроение дня").selectOption("3");
+      await fits();
+      await click("Сохранить запись");
+      await p.getByText("Заметка " + width).waitFor();
+      await click("Запись");
+      await body.fill("Вторая запись");
+      await p.getByLabel("Настроение дня").selectOption("4");
+      await click("Сохранить запись");
+      const notes = p.locator(".diary .note");
+      const first = notes.filter({ hasText: "Заметка " + width }),
+        second = notes.filter({ hasText: "Вторая запись" });
+      await second.waitFor();
+      assert.equal(await notes.count(), 2);
+      await first.focus();
+      await p.keyboard.press("Enter");
+      await body.waitFor();
+      assert.equal(await p.locator('.note[aria-current="true"]').count(), 1);
+      assert.equal(await first.getAttribute("aria-current"), "true");
+      const style = (note: typeof first) =>
+        note.evaluate((el) => {
+          const s = getComputedStyle(el);
+          return [s.backgroundColor, s.boxShadow, s.color];
+        });
+      const active = await style(first),
+        idle = await style(second);
+      assert.notEqual(active[0], idle[0]);
+      assert.notEqual(active[1], idle[1]);
+      assert.equal(active[2], idle[2]);
+      await body.fill("Черновик");
+      p.once("dialog", (d) => d.dismiss());
+      await second.click();
+      assert.equal(await body.inputValue(), "Черновик");
+      await body.fill("Заметка " + width);
+      await second.focus();
+      await p.keyboard.press("Space");
+      await p
+        .locator('.note[aria-current="true"]')
+        .filter({ hasText: "Вторая запись" })
+        .waitFor();
+      assert.equal(await first.getAttribute("aria-current"), null);
+      await fits();
+      for (const remaining of [1, 0]) {
+        if (!remaining) await first.click();
+        p.once("dialog", (d) => d.accept());
+        await click("Удалить запись");
+        await p
+          .locator(".dayMark summary")
+          .filter({ hasText: remaining ? "Отлично" : "Нет данных" })
+          .waitFor();
+        assert.equal(await notes.count(), remaining);
+      }
+      await p.reload();
+      await p
+        .locator(".dayMark summary")
+        .filter({ hasText: "Нет данных" })
+        .waitFor();
+      await click("Запись");
+      await body.fill("Заметка " + width);
+      await p.getByLabel("Настроение дня").selectOption("3");
+      await click("Сохранить запись");
+      await first.waitFor();
+      await click("Хронология");
+      await p.getByText("Заметка " + width).click();
+      assert.equal(await p.getByLabel("Время записи").inputValue(), "");
+      await p.getByLabel("Дата записи").fill("2031-12-24");
+      await p.getByLabel("Заголовок").fill("Проверка");
+      await click("Сохранить запись");
+      await p.getByText("24.12.2031", { exact: false }).first().waitFor();
+      await click("Дневник");
+      await fits();
+      await p.getByLabel("Поиск по дневнику").fill("пров");
+      await p.getByLabel("Фильтр по дате").fill("2031-12-24");
+      await p.getByLabel("Фильтр настроения").selectOption("null");
+      await p.getByText("Проверка").click();
+      await fits();
+      p.once("dialog", (d) => d.accept());
+      await click("Удалить запись");
+      await p.getByText("Записей нет").waitFor();
       await click("Выйти");
       await p.getByLabel("Логин").waitFor();
       assert.equal(await p.locator("article").count(), 0);

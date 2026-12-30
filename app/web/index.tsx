@@ -1,8 +1,11 @@
+import { Journal } from "./journal";
+import "./journal.css";
 import { AccessPanel } from "./access";
 import { Account } from "./auth";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  BookOpen,
   CalendarDays,
   Sun,
   ListChecks,
@@ -16,8 +19,8 @@ import {
 import { localDay, type Task, type Command } from "@life/contracts";
 import { request, StaleTask } from "./data";
 import "./style.css";
-const pages = ["Сегодня", "Планы", "Календарь", "Хронология"];
-const icons = [Sun, ListChecks, CalendarDays, History];
+const pages = ["Сегодня", "Планы", "Календарь", "Хронология", "Дневник"];
+const icons = [Sun, ListChecks, CalendarDays, History, BookOpen];
 function Workspace({ profile }: { profile: string }) {
   const [tasks, setTasks] = useState<Task[]>([]),
     [page, go] = useState(0),
@@ -133,7 +136,13 @@ function Workspace({ profile }: { profile: string }) {
         <small>Остальные модули в разработке</small>
       </aside>
       <main>
-        <AccessPanel sid={profile} onChange={() => run()} />
+        <AccessPanel
+          sid={profile}
+          onChange={() => {
+            window.dispatchEvent(new Event("journal-refresh"));
+            run();
+          }}
+        />
         <small>
           {now.toLocaleDateString("ru", {
             weekday: "long",
@@ -144,7 +153,7 @@ function Workspace({ profile }: { profile: string }) {
         </small>
         <header>
           <h1>{pages[page]}</h1>
-          {page !== 3 && (
+          {page < 3 && (
             <button
               className="primary"
               disabled={busy || editing !== undefined}
@@ -155,227 +164,237 @@ function Workspace({ profile }: { profile: string }) {
             </button>
           )}
         </header>
-        {page === 2 && (
-          <section>
-            <header>
-              <input
-                aria-label="Дата календаря"
-                type="date"
-                value={day}
-                onChange={(e) => {
-                  if (e.target.value.length === 10) pick(e.target.value);
-                }}
-              />
-              <button onClick={() => pick(today)}>К сегодня</button>
-            </header>
-            <div className="grid">
-              {"Пн Вт Ср Чт Пт Сб Вс".split(" ").map((d) => (
-                <small key={d}>{d}</small>
-              ))}
-              {Array.from({ length: last.getUTCDate() }, (_, i) => {
-                const date = day.slice(0, 8) + String(i + 1).padStart(2, "0");
-                return (
-                  <button
-                    style={{
-                      gridColumnStart: i
-                        ? undefined
-                        : ((first.getUTCDay() + 6) % 7) + 1,
+        <Journal sid={profile} page={page} today={today} />
+        {page !== 4 && (
+          <>
+            {page === 2 && (
+              <section>
+                <header>
+                  <input
+                    aria-label="Дата календаря"
+                    type="date"
+                    value={day}
+                    onChange={(e) => {
+                      if (e.target.value.length === 10) pick(e.target.value);
                     }}
-                    key={date}
-                    aria-label={date}
-                    className={
-                      (date === day ? "primary " : "") +
-                      (tasks.some((t) => t.show_on_calendar && t.day === date)
-                        ? "dot"
-                        : "")
-                    }
-                    onClick={() => pick(date)}
-                  >
-                    {i + 1}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        )}
-        {(error || conflict) && (
-          <section role="alert">
-            {error}
-            {conflict &&
-              editing &&
-              (latest ? (
-                <div style={{ overflowWrap: "anywhere" }}>
-                  <b>Задача изменена в другом окне</b>
-                  <p>
-                    Сохранена версия {latest.version}. В форме остался ваш
-                    черновик. При повторной записи применятся только поля,
-                    которые вы изменили.
-                  </p>
-                  {editing.title !== latest.title && (
-                    <p>
-                      Название: {editing.title} → {latest.title}
-                    </p>
-                  )}
-                  {editing.day !== latest.day && (
-                    <p>
-                      Дата: {editing.day} → {latest.day}
-                    </p>
-                  )}
-                  {editing.show_on_calendar !== latest.show_on_calendar && (
-                    <p>
-                      В календаре:{" "}
-                      {latest.show_on_calendar ? "нет → да" : "да → нет"}
-                    </p>
-                  )}
-                  {editing.completed_at !== latest.completed_at && (
-                    <p>
-                      Статус: {latest.completed_at ? "выполнена" : "открыта"}
-                    </p>
-                  )}
+                  />
+                  <button onClick={() => pick(today)}>К сегодня</button>
+                </header>
+                <div className="grid">
+                  {"Пн Вт Ср Чт Пт Сб Вс".split(" ").map((d) => (
+                    <small key={d}>{d}</small>
+                  ))}
+                  {Array.from({ length: last.getUTCDate() }, (_, i) => {
+                    const date =
+                      day.slice(0, 8) + String(i + 1).padStart(2, "0");
+                    return (
+                      <button
+                        style={{
+                          gridColumnStart: i
+                            ? undefined
+                            : ((first.getUTCDay() + 6) % 7) + 1,
+                        }}
+                        key={date}
+                        aria-label={date}
+                        className={
+                          (date === day ? "primary " : "") +
+                          (tasks.some(
+                            (t) => t.show_on_calendar && t.day === date,
+                          )
+                            ? "dot"
+                            : "")
+                        }
+                        onClick={() => pick(date)}
+                      >
+                        {i + 1}
+                      </button>
+                    );
+                  })}
                 </div>
-              ) : (
-                <p>
-                  Задача удалена в другом окне. Черновик остался в форме.
-                  Скопируйте нужный текст перед закрытием.
-                </p>
-              ))}
-            <button disabled={busy} onClick={() => run()}>
-              Обновить список
-            </button>
-          </section>
-        )}
-        {editing !== undefined && (
-          <section>
-            <form
-              key={editing?.id ?? "new"}
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!conflict) save(e.currentTarget);
-              }}
-            >
-              <label>
-                Название
-                <input
-                  required
-                  autoFocus
-                  name="title"
-                  maxLength={160}
-                  defaultValue={editing?.title}
-                />
-              </label>
-              <label>
-                Дата
-                <input
-                  required
-                  name="day"
-                  type="date"
-                  defaultValue={editing?.day ?? (page === 2 ? day : today)}
-                />
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  name="calendar"
-                  defaultChecked={editing?.show_on_calendar ?? true}
-                />{" "}
-                В календаре
-              </label>
-              {conflict ? (
-                latest && (
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={busy || !!error}
-                    onClick={(e) => save(e.currentTarget.form!)}
-                  >
-                    Применить мои изменения
-                  </button>
-                )
-              ) : (
-                <button disabled={busy} className="primary">
-                  Сохранить
+              </section>
+            )}
+            {(error || conflict) && (
+              <section role="alert">
+                {error}
+                {conflict &&
+                  editing &&
+                  (latest ? (
+                    <div style={{ overflowWrap: "anywhere" }}>
+                      <b>Задача изменена в другом окне</b>
+                      <p>
+                        Сохранена версия {latest.version}. В форме остался ваш
+                        черновик. При повторной записи применятся только поля,
+                        которые вы изменили.
+                      </p>
+                      {editing.title !== latest.title && (
+                        <p>
+                          Название: {editing.title} → {latest.title}
+                        </p>
+                      )}
+                      {editing.day !== latest.day && (
+                        <p>
+                          Дата: {editing.day} → {latest.day}
+                        </p>
+                      )}
+                      {editing.show_on_calendar !== latest.show_on_calendar && (
+                        <p>
+                          В календаре:{" "}
+                          {latest.show_on_calendar ? "нет → да" : "да → нет"}
+                        </p>
+                      )}
+                      {editing.completed_at !== latest.completed_at && (
+                        <p>
+                          Статус:{" "}
+                          {latest.completed_at ? "выполнена" : "открыта"}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p>
+                      Задача удалена в другом окне. Черновик остался в форме.
+                      Скопируйте нужный текст перед закрытием.
+                    </p>
+                  ))}
+                <button disabled={busy} onClick={() => run()}>
+                  Обновить список
                 </button>
-              )}
-              <button type="button" disabled={busy} onClick={closeEditor}>
-                {conflict
-                  ? latest
-                    ? "Принять сохранённую версию"
-                    : "Закрыть черновик"
-                  : "Отмена"}
-              </button>
-              {editing && !conflict && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  aria-label="Удалить"
-                  onClick={() => {
-                    if (confirm("Удалить задачу и факт выполнения?"))
-                      run({
-                        action: "delete",
-                        id: editing.id,
-                        version: editing.version,
-                      });
+              </section>
+            )}
+            {editing !== undefined && (
+              <section>
+                <form
+                  key={editing?.id ?? "new"}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!conflict) save(e.currentTarget);
                   }}
                 >
-                  <Trash2 />
-                </button>
-              )}
-            </form>
-          </section>
+                  <label>
+                    Название
+                    <input
+                      required
+                      autoFocus
+                      name="title"
+                      maxLength={160}
+                      defaultValue={editing?.title}
+                    />
+                  </label>
+                  <label>
+                    Дата
+                    <input
+                      required
+                      name="day"
+                      type="date"
+                      defaultValue={editing?.day ?? (page === 2 ? day : today)}
+                    />
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      name="calendar"
+                      defaultChecked={editing?.show_on_calendar ?? true}
+                    />{" "}
+                    В календаре
+                  </label>
+                  {conflict ? (
+                    latest && (
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={busy || !!error}
+                        onClick={(e) => save(e.currentTarget.form!)}
+                      >
+                        Применить мои изменения
+                      </button>
+                    )
+                  ) : (
+                    <button disabled={busy} className="primary">
+                      Сохранить
+                    </button>
+                  )}
+                  <button type="button" disabled={busy} onClick={closeEditor}>
+                    {conflict
+                      ? latest
+                        ? "Принять сохранённую версию"
+                        : "Закрыть черновик"
+                      : "Отмена"}
+                  </button>
+                  {editing && !conflict && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label="Удалить"
+                      onClick={() => {
+                        if (confirm("Удалить задачу и факт выполнения?"))
+                          run({
+                            action: "delete",
+                            id: editing.id,
+                            version: editing.version,
+                          });
+                      }}
+                    >
+                      <Trash2 />
+                    </button>
+                  )}
+                </form>
+              </section>
+            )}
+            <section>
+              <header>
+                <h2>{page === 3 ? "Выполненные задачи" : "Личные задачи"}</h2>
+                <small>
+                  {done} из {rows.length}
+                </small>
+              </header>
+              {busy
+                ? "Загрузка…"
+                : !rows.length && !error
+                  ? "Нет данных"
+                  : rows.map((t) => (
+                      <article key={t.id}>
+                        <button
+                          disabled={editing !== undefined}
+                          aria-label={
+                            t.completed_at ? "Вернуть в планы" : "Выполнить"
+                          }
+                          onClick={() =>
+                            run({
+                              id: t.id,
+                              version: t.version,
+                              action: t.completed_at ? "reopen" : "complete",
+                            })
+                          }
+                        >
+                          {t.completed_at ? <CircleCheck /> : <Circle />}
+                        </button>
+                        <button
+                          disabled={editing !== undefined}
+                          className="task"
+                          onClick={() => edit(t)}
+                        >
+                          <span>
+                            {t.completed_at && page !== 3 ? (
+                              <s>{t.title}</s>
+                            ) : (
+                              t.title
+                            )}
+                            <small>
+                              {page === 3
+                                ? new Date(t.completed_at!).toLocaleString("ru")
+                                : new Date(
+                                    t.day + "T12:00:00Z",
+                                  ).toLocaleDateString("ru", {
+                                    timeZone: "UTC",
+                                  })}
+                            </small>
+                          </span>
+                          {t.show_on_calendar && <CalendarDays />}
+                        </button>
+                      </article>
+                    ))}
+            </section>
+          </>
         )}
-        <section>
-          <header>
-            <h2>{page === 3 ? "Выполненные задачи" : "Личные задачи"}</h2>
-            <small>
-              {done} из {rows.length}
-            </small>
-          </header>
-          {busy
-            ? "Загрузка…"
-            : !rows.length && !error
-              ? "Нет данных"
-              : rows.map((t) => (
-                  <article key={t.id}>
-                    <button
-                      disabled={editing !== undefined}
-                      aria-label={
-                        t.completed_at ? "Вернуть в планы" : "Выполнить"
-                      }
-                      onClick={() =>
-                        run({
-                          id: t.id,
-                          version: t.version,
-                          action: t.completed_at ? "reopen" : "complete",
-                        })
-                      }
-                    >
-                      {t.completed_at ? <CircleCheck /> : <Circle />}
-                    </button>
-                    <button
-                      disabled={editing !== undefined}
-                      className="task"
-                      onClick={() => edit(t)}
-                    >
-                      <span>
-                        {t.completed_at && page !== 3 ? (
-                          <s>{t.title}</s>
-                        ) : (
-                          t.title
-                        )}
-                        <small>
-                          {page === 3
-                            ? new Date(t.completed_at!).toLocaleString("ru")
-                            : new Date(t.day + "T12:00:00Z").toLocaleDateString(
-                                "ru",
-                                { timeZone: "UTC" },
-                              )}
-                        </small>
-                      </span>
-                      {t.show_on_calendar && <CalendarDays />}
-                    </button>
-                  </article>
-                ))}
-        </section>
       </main>
     </>
   );

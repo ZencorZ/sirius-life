@@ -1,3 +1,5 @@
+import type { JournalService } from "./journal";
+import { registerJournal } from "./journal-tools";
 import { McpServer } from "@modelcontextprotocol/server";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -61,8 +63,10 @@ export async function serveTasks(
   res: ServerResponse,
   actor: Actor,
   service: TaskService,
+  journal: JournalService,
 ) {
   const server = new McpServer({ name: "sirius-life", version: "0.2.0" });
+  registerJournal(server, actor, journal);
   const error = (text: string) => ({
     isError: true,
     content: [{ type: "text" as const, text }],
