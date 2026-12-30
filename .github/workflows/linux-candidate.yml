@@ -1,0 +1,151 @@
+name: Linux candidate build and isolated smoke
+
+# First run on the reviewed CI-only branch; after review, dispatch from main.
+on:
+  push:
+    branches: [ci/linux-builder]
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Reviewed source commit (full SHA reachable from main)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: github.repository == 'ZencorZ/sirius-life' && (github.event_name == 'push' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      LIFE_REVISION: ${{ inputs.revision || 'c59307ca7a7da2e7404426e781c6a243b773fbf4' }}
+    steps:
+      - name: Initialize dedicated runner paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'CI_SOURCE=%s/life-ci-source-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          printf 'CI_OUTPUT=%s/life-ci-output-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          printf 'LIFE_SECRET_DIR=%s/life-ci-secrets-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+
+      - name: Fetch and verify exact reviewed Open Source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$LIFE_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$(uname -m)" = x86_64
+          git clone --no-tags --single-branch --branch main https://github.com/ZencorZ/sirius-life.git "$CI_SOURCE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$LIFE_REVISION" origin/main
+          git -C "$CI_SOURCE" checkout --detach "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION"
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          docker version
+          docker compose version
+          docker buildx version
+
+      - name: Build candidate Linux amd64 image from pinned source
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="sirius-life-staging:$LIFE_REVISION"
+          docker buildx build --pull --platform linux/amd64 --load \
+            --label "org.opencontainers.image.revision=$LIFE_REVISION" \
+            -f "$CI_SOURCE/app/deploy/Dockerfile" -t "$image" "$CI_SOURCE/app"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$LIFE_REVISION"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint node "$image" --input-type=module -e "import {hash,verify} from 'argon2'; if(!await verify(await hash('synthetic'),'synthetic'))process.exit(1)"
+          built_image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+          [[ "$built_image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'BUILT_IMAGE_ID=%s\n' "$built_image_id" >> "$GITHUB_ENV"
+
+      - name: Provision temporary synthetic isolated staging files
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 0700 "$LIFE_SECRET_DIR"
+          # Local ephemeral runner only, never repository, artifact or VPS.
+          for role in admin migrator app issuer; do
+            sudo sh -ec 'umask 077; set -C; openssl rand -hex 32 > "$1"; chown root:999 "$1"; chmod 0440 "$1"' sh "$LIFE_SECRET_DIR/$role"
+          done
+          mkdir -m 0700 "$LIFE_SECRET_DIR/delivery"
+          sudo chown 1000:1000 "$LIFE_SECRET_DIR/delivery"
+          openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' > "$LIFE_SECRET_DIR/proof"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
+            -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+            -keyout "$LIFE_SECRET_DIR/tls_key" -out "$LIFE_SECRET_DIR/certificate"
+          sudo chown root:999 "$LIFE_SECRET_DIR/proof" "$LIFE_SECRET_DIR/tls_key" "$LIFE_SECRET_DIR/certificate"
+          sudo chmod 0440 "$LIFE_SECRET_DIR/proof" "$LIFE_SECRET_DIR/tls_key" "$LIFE_SECRET_DIR/certificate"
+
+      - name: Native PostgreSQL, exact-image migrations and HTTPS smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CI_SOURCE/app"
+          sh deploy/stage.sh config
+          docker compose -p sirius-life-staging -f deploy/compose.yaml --profile staging --profile jobs config --format json | node deploy/check.mjs
+          sh deploy/stage.sh db
+          if sh deploy/stage.sh check; then echo 'Empty database unexpectedly passed'; exit 1; fi
+          sh deploy/stage.sh migrate
+          sh deploy/stage.sh check
+          sh deploy/stage.sh web
+          sh deploy/stage.sh smoke
+          dc() { docker compose -p sirius-life-staging -f deploy/compose.yaml --profile staging "$@"; }
+          web_id="$(dc ps -q web)"
+          test -n "$web_id"
+          dc stop -t 25 web
+          test "$(docker inspect --format '{{.State.ExitCode}} {{.State.OOMKilled}}' "$web_id")" = '0 false'
+          sh deploy/stage.sh web
+          sh deploy/stage.sh smoke
+          # Baseline smoke only. Full browser/auth/tenant/backup QA is a separate release gate.
+
+      - name: Export candidate image and integrity manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 0700 "$CI_OUTPUT"
+          image="sirius-life-staging:$LIFE_REVISION"
+          image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+          test "$image_id" = "$BUILT_IMAGE_ID"
+          tree="$(git -C "$CI_SOURCE" rev-parse 'HEAD^{tree}')"
+          docker image save "$image" | gzip -n -1 > "$CI_OUTPUT/web-image.tar.gz"
+          gzip -t "$CI_OUTPUT/web-image.tar.gz"
+          printf 'source_revision=%s\nsource_tree=%s\nworkflow_revision=%s\nimage=%s\nimage_id=%s\nplatform=linux/amd64\nqa=baseline-smoke-only\n' \
+            "$LIFE_REVISION" "$tree" "$GITHUB_SHA" "$image" "$image_id" > "$CI_OUTPUT/MANIFEST.txt"
+          cd "$CI_OUTPUT"
+          sha256sum web-image.tar.gz MANIFEST.txt > SHA256SUMS
+          cat MANIFEST.txt SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload candidate artifact, not a deployment
+        id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0, verified upstream tag
+        with:
+          name: life-linux-candidate-${{ env.LIFE_REVISION }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.CI_OUTPUT }}/web-image.tar.gz
+            ${{ env.CI_OUTPUT }}/MANIFEST.txt
+            ${{ env.CI_OUTPUT }}/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+      - name: Record artifact digest
+        env:
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Artifact ZIP digest: $ARTIFACT_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop only this ephemeral staging project
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if test -n "${LIFE_SECRET_DIR:-}" && test -n "${CI_SOURCE:-}" && test -d "$LIFE_SECRET_DIR" && test -f "$CI_SOURCE/app/deploy/compose.yaml"; then
+            docker compose -p sirius-life-staging -f "$CI_SOURCE/app/deploy/compose.yaml" --profile staging --profile jobs down --timeout 30
+          fi
+          # The VM is discarded; no global Docker prune and no external target.
