@@ -73,6 +73,115 @@ for (const mode of ["embedded", "postgres"]) {
         key: key(),
         mark: { mood: 0, moodVersion: 0 },
       };
+
+      const source = "2026-05-01",
+        destination = "2026-05-02";
+      const add = async (marked = false) =>
+        (
+          await send({
+            ...create,
+            day: source,
+            key: key(),
+            mark: marked ? { mood: 4, moodVersion: 0 } : undefined,
+          })
+        ).json().id;
+      const prepare = async (id: string) => ({
+        action: "approve",
+        target: "journal",
+        id: (
+          await send({ action: "propose_delete", id, version: 1, key: key() })
+        ).json().proposal,
+      });
+      const sourceMark = async () =>
+        (await read()).marks.find((m) => m.day === source);
+      const one = await add(true),
+        two = await add();
+      await b.call("journal", { ...create, day: source, key: key() });
+      assert.equal(
+        (await a.call("access", await prepare(one))).statusCode,
+        200,
+      );
+      assert.deepEqual(await sourceMark(), {
+        day: source,
+        mood: 4,
+        moodVersion: 1,
+      });
+      const last = await prepare(two);
+      assert.equal((await a.call("access", last)).statusCode, 200);
+      assert.equal((await a.call("access", last)).statusCode, 409);
+      assert.deepEqual(await sourceMark(), {
+        day: source,
+        mood: null,
+        moodVersion: 2,
+      });
+      assert.equal((await b.call("journal")).json().entries[0].mood, 0);
+      await b.call("access", {
+        action: "approve",
+        target: "journal",
+        id: (
+          await b.call("journal", {
+            action: "propose_delete",
+            id: (await b.call("journal")).json().entries[0].id,
+            version: 1,
+            key: key(),
+          })
+        ).json().proposal,
+      });
+      const mood = (moodVersion: number) =>
+        send({ action: "mood", day: source, moodVersion, mood: 4, key: key() });
+      assert.equal((await mood(1)).statusCode, 409);
+      assert.equal((await mood(2)).statusCode, 200);
+      const three = await add(),
+        four = await add();
+      const move = {
+        action: "edit",
+        id: three,
+        day: destination,
+        version: 1,
+        key: key(),
+        mark: { mood: 2, moodVersion: 0 },
+      };
+      const approval = await prepare(four);
+      const results = await Promise.all([
+        send(move),
+        a.call("access", approval),
+      ]);
+      assert.ok(results.every((r) => r.statusCode === 200));
+      assert.equal((await send(move)).statusCode, 200);
+      assert.deepEqual(await sourceMark(), {
+        day: source,
+        mood: null,
+        moodVersion: 4,
+      });
+      assert.equal(
+        (await read()).marks.find((m) => m.day === destination)?.mood,
+        2,
+      );
+      const moved = await send({
+        action: "edit",
+        id: three,
+        day: source,
+        version: 2,
+        key: key(),
+      });
+      assert.equal(moved.statusCode, 200);
+      assert.deepEqual(
+        (await read()).marks.find((m) => m.day === destination),
+        { day: destination, mood: null, moodVersion: 2 },
+      );
+      const cleanup = (
+        await send({
+          action: "propose_delete",
+          id: three,
+          version: 3,
+          key: key(),
+        })
+      ).json();
+      await a.call("access", {
+        action: "approve",
+        target: "journal",
+        id: cleanup.proposal,
+      });
       for (const bad of [
         { text: " " },
         { day: undefined },

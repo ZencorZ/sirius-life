@@ -197,7 +197,7 @@ export function Journal({
         const yes = confirm(
           "Безвозвратно удалить запись дневника за " +
             date(original!.day) +
-            "? Настроение дня сохранится.",
+            "? Если это последняя запись за день, настроение снимется.",
         );
         await send("/api/access", {
           target: "journal",
@@ -330,8 +330,8 @@ export function Journal({
               </label>
             </div>
             <small>
-              Отметка общая для всех записей этой даты. При переносе она
-              остаётся на прежней дате.
+              Отметка общая для всех записей этой даты. При переносе или
+              удалении последней записи настроение этого дня снимется.
             </small>
             <label>
               Заголовок
@@ -448,12 +448,33 @@ export function Journal({
       {rows?.map((e) => (
         <button
           key={e.id}
-          disabled={!!draft}
+          disabled={busy}
+          aria-current={draft?.entry?.id === e.id ? "true" : undefined}
           className="note"
           data-tone={e.mood ?? "none"}
           onClick={() => {
-            open(e);
-            document.querySelector(".diary")?.scrollIntoView();
+            if (draft?.entry?.id !== e.id) {
+              if (
+                draft &&
+                (draft.title !== (draft.entry?.title ?? "") ||
+                  draft.text !== (draft.entry?.text ?? "") ||
+                  draft.time !== (draft.entry?.time ?? "") ||
+                  draft.day !== draft.entry?.day ||
+                  moodChanged) &&
+                !confirm(
+                  "Открыть другую запись и отменить несохранённые изменения?",
+                )
+              )
+                return;
+              pending.current = undefined;
+              fail("");
+              open(e);
+            }
+            requestAnimationFrame(() =>
+              document
+                .querySelector<HTMLTextAreaElement>(".diary textarea")
+                ?.focus(),
+            );
           }}
         >
           <span className="stamp">

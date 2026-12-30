@@ -1,3 +1,4 @@
+import { embedded } from "./database";
 import { createServer } from "node:http";
 import {
   Client,
@@ -13,9 +14,13 @@ import { launch, client } from "./oauth";
 import { scopes } from "./task-service";
 import { localDay } from "@life/contracts";
 const callback = "http://localhost:55723/callback";
-const fixtureDb = await fixture(),
-  db = fixtureDb.open();
-const codes = await invites(fixtureDb.open(), 2);
+const fixtureDb = process.argv.includes("--embedded")
+  ? undefined
+  : await fixture();
+const path = ".tools/test-" + crypto.randomUUID();
+const open = () => fixtureDb?.open() ?? embedded(path);
+const codes = await invites(open(), 2);
+const db = open();
 const { app, url } = await start(0, db);
 const { issuer, resource, close } = await launch(db, app, 55722, 55723);
 const browser = await chromium.launch({ channel: "msedge" });
@@ -354,6 +359,12 @@ try {
   await click("Подтвердить удаление");
   await p.getByText("Подтвердить удаление").waitFor({ state: "hidden" });
   await forbidden(j.call, "journal_get", { id: eid });
+  const journalDay = (await jr.call("journal_list", { day: input.day }))
+    .structuredContent;
+  assert.deepEqual(journalDay?.entries, []);
+  assert.deepEqual(journalDay?.marks, [
+    { day: input.day, mood: null, moodVersion: 3 },
+  ]);
   const stale = await proposal(4);
   assert.equal(await approve(page, stale), 409);
   assert.equal(
@@ -433,5 +444,5 @@ try {
   await browser.close();
   await close();
   await app.close();
-  await fixtureDb.drop();
+  await fixtureDb?.drop();
 }

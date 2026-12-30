@@ -54,6 +54,14 @@ async function lock(tx: Sql, owner: string) {
     [owner],
   );
 }
+// The caller holds the owner's journal lock for the entire transaction.
+// Retain the version so stale mood writes cannot recreate the old value.
+async function clearLastMood(tx: Sql, owner: string, day: string) {
+  await tx.query(
+    "UPDATE journal_moods SET mood=NULL,version=version+1 WHERE owner_id=$1 AND day=$2 AND mood IS NOT NULL AND NOT EXISTS (SELECT 1 FROM journal_entries WHERE owner_id=$1 AND day=$2)",
+    [owner, day],
+  );
+}
 type Result = {
   id?: string;
   version?: number;
@@ -130,6 +138,7 @@ async function change(
           ],
         );
       result.id = c.id;
+      if (day !== entry!.day) await clearLastMood(tx, owner, entry!.day);
       result.version = c.version + Number(changed);
     }
   }
@@ -237,16 +246,16 @@ export async function decide(
     ).rows.length
   )
     return false;
-  if (
-    action === "approve" &&
-    !(
-      await tx.query(
-        "DELETE FROM journal_entries WHERE owner_id=$1 AND id=$2 AND version=$3 RETURNING id",
+  if (action === "approve") {
+    const removed = (
+      await tx.query<{ day: string }>(
+        "DELETE FROM journal_entries WHERE owner_id=$1 AND id=$2 AND version=$3 RETURNING day::text",
         [owner, entry_id, version],
       )
-    ).rows.length
-  )
-    return false;
+    ).rows[0];
+    if (!removed) return false;
+    await clearLastMood(tx, owner, removed.day);
+  }
   await tx.query("UPDATE journal_proposals SET decision=$2 WHERE id=$1", [
     id,
     action,
