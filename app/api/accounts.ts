@@ -4,11 +4,11 @@ import { migrate } from "./migrations";
 import type { Database } from "./database";
 import type { FastifyInstance } from "fastify";
 import assert from "node:assert/strict";
-export async function invites(db: Database, count = 2) {
+export async function invites(db: Database, logins = ["test_a", "test_b"]) {
   try {
     await migrate(db);
     const result: string[] = [];
-    while (count--) result.push(await issue(db));
+    for (const login of logins) result.push(await issue(db, login));
     return result;
   } finally {
     await db.close();

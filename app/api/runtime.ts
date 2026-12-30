@@ -1,3 +1,4 @@
+import { deliver } from "./delivery";
 import { fileURLToPath } from "node:url";
 import { access } from "node:fs/promises";
 import { runtimeConfig } from "./runtime-config";
@@ -7,7 +8,13 @@ import { start } from "./start";
 
 async function run() {
   const [command, ...extra] = process.argv.slice(2);
-  if (extra.length || !["serve", "migrate", "check-schema"].includes(command))
+  const admin = command === "admin";
+  if (
+    admin
+      ? extra.length !== 1
+      : extra.length !== 0 ||
+        !["serve", "migrate", "check-schema"].includes(command)
+  )
     throw Error("Unknown command");
   const config = await runtimeConfig(process.env);
   if (command === "serve")
@@ -15,6 +22,24 @@ async function run() {
   const db = connectPostgres(config.pg);
   if (command !== "serve") {
     try {
+      if (admin) {
+        if (!config.proxy || process.stdin.isTTY) throw Error();
+        await migrate(db, true);
+        let login = "";
+        for await (const chunk of process.stdin) {
+          login += chunk;
+          if (login.length > 50) throw Error();
+        }
+        await deliver(
+          db,
+          extra[0],
+          login.replace(/\r?\n$/, ""),
+          process.env.LIFE_DELIVERY_DIR ?? "",
+          true,
+        );
+        console.log("Admin operation complete");
+        return;
+      }
       await migrate(db, command === "check-schema");
       console.log("Schema OK");
     } finally {
@@ -24,6 +49,7 @@ async function run() {
   }
   const { app, url } = await start(config.port, db, {
     host: config.host,
+    proxy: config.proxy,
     root: fileURLToPath(new URL("./public/", import.meta.url)),
   });
   let stopping = false;

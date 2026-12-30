@@ -1,36 +1,27 @@
-import { open, mkdir, unlink } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { embedded, postgres } from "./database";
 import { migrate } from "./migrations";
-import { issue } from "./tokens";
+import { deliver } from "./delivery";
 async function main() {
-  const [mode, command, login, ...rest] = process.argv.slice(2);
+  const [mode, command, login, ...extra] = process.argv.slice(2);
   if (
     process.env.NODE_ENV === "production" ||
+    (process.env.LIFE_MODE && process.env.LIFE_MODE !== "dev") ||
     !["pg", "local"].includes(mode) ||
-    rest.length ||
-    !(
-      (command === "invite" && login === undefined) ||
-      (command === "reset-verified" && login)
-    )
+    extra.length ||
+    !login
   )
     throw Error();
   const db = mode === "pg" ? postgres() : embedded(".data");
   try {
     await migrate(db, mode === "pg");
     await mkdir(".tools", { recursive: true });
-    const file = ".tools/" + command + ".secret";
-    const handle = await open(file, "wx", 0o600);
-    try {
-      try {
-        await handle.writeFile(await issue(db, login));
-      } finally {
-        await handle.close();
-      }
-    } catch (e) {
-      await unlink(file);
-      throw e;
-    }
-    console.log("Private delivery file: " + file);
+    await deliver(db, command, login, ".tools", false);
+    console.log(
+      command === "revoke-invite"
+        ? "Invitation revoked"
+        : "Private delivery file: .tools/" + command + ".secret",
+    );
   } finally {
     await db.close();
   }

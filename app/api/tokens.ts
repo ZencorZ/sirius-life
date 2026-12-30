@@ -9,33 +9,60 @@ export async function audit(tx: Sql, event: string, user?: string) {
     user ?? null,
   ]);
 }
-export async function issue(db: Database, login?: string) {
+export function normalizeLogin(login: string) {
+  if (!/^[a-zA-Z0-9_-]{3,48}$/.test(login)) throw Error("Invalid login");
+  return login.toLowerCase();
+}
+async function invalidate(tx: Sql, login: string) {
+  await tx.query("SELECT pg_advisory_xact_lock(111,hashtext($1))", [login]);
+  await tx.query(
+    "UPDATE auth_tokens SET revoked_at=now() WHERE invite_login=$1 AND revoked_at IS NULL AND consumed_at IS NULL",
+    [login],
+  );
+}
+export async function revokeInvite(db: Database, value: string) {
+  const login = normalizeLogin(value);
+  await db.transaction(async (tx) => {
+    await invalidate(tx, login);
+    await audit(tx, "invite_revoked");
+  });
+}
+export async function issue(
+  db: Database,
+  value: string,
+  purpose: "invite" | "reset" = "invite",
+  send?: (value: string) => Promise<void>,
+) {
+  const login = normalizeLogin(value);
   const token = secret();
   await db.transaction(async (tx) => {
-    let user: string | undefined;
-    if (login !== undefined) {
-      user = (
-        await tx.query<{ id: string }>(
-          "SELECT id FROM users WHERE login=$1 AND active FOR UPDATE",
-          [login.toLowerCase()],
-        )
-      ).rows[0]?.id;
-      if (!user) throw Error("Unknown account");
+    const reset = purpose === "reset";
+    if (!reset) await invalidate(tx, login);
+    const user = (
+      await tx.query<{ id: string; active: boolean }>(
+        "SELECT id,active FROM users WHERE login=$1 FOR UPDATE",
+        [login],
+      )
+    ).rows[0];
+    if (reset) {
+      if (!user?.active) throw Error("Invalid account");
       await tx.query(
-        "UPDATE auth_tokens SET consumed_at=now() WHERE user_id=$1 AND consumed_at IS NULL",
-        [user],
+        "UPDATE auth_tokens SET revoked_at=now() WHERE user_id=$1 AND consumed_at IS NULL AND revoked_at IS NULL",
+        [user.id],
       );
-    }
+    } else if (user) throw Error("Invalid account");
     await tx.query(
-      "INSERT INTO auth_tokens VALUES($1,$2,$3,now()+$4::interval,NULL)",
+      "INSERT INTO auth_tokens(token_hash,user_id,purpose,expires_at,invite_login) VALUES($1,$2,$3,now()+$4::interval,$5)",
       [
         digest(token),
-        user ?? null,
-        user ? "reset" : "invite",
-        user ? "15 minutes" : "24 hours",
+        user?.id ?? null,
+        purpose,
+        reset ? "15 minutes" : "24 hours",
+        reset ? null : login,
       ],
     );
-    await audit(tx, user ? "reset_issued" : "invite_issued", user);
+    await audit(tx, reset ? "reset_issued" : "invite_issued", user?.id);
+    await send?.(token);
   });
   return token;
 }

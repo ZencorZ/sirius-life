@@ -30,7 +30,13 @@ const pages = [
   "Входящие",
 ];
 const icons = [Sun, ListChecks, CalendarDays, History, BookOpen];
-function Workspace({ profile }: { profile: string }) {
+function Workspace({
+  profile,
+  showAccess,
+}: {
+  profile: string;
+  showAccess: boolean;
+}) {
   const [tasks, setTasks] = useState<Task[]>([]),
     [page, go] = useState(0),
     [editing, edit] = useState<Task | null | undefined>(),
@@ -149,13 +155,15 @@ function Workspace({ profile }: { profile: string }) {
       </aside>
       <main>
         <div className="ibNav">
-          <AccessPanel
-            sid={profile}
-            onChange={() => {
-              window.dispatchEvent(new Event("journal-refresh"));
-              run();
-            }}
-          />
+          {showAccess && (
+            <AccessPanel
+              sid={profile}
+              onChange={() => {
+                window.dispatchEvent(new Event("journal-refresh"));
+                run();
+              }}
+            />
+          )}
           <button
             aria-current={page === 5 ? "page" : undefined}
             onClick={() => go(5)}
@@ -433,5 +441,9 @@ function Workspace({ profile }: { profile: string }) {
   );
 }
 createRoot(document.getElementById("root")!).render(
-  <Account>{(sid) => <Workspace key={sid} profile={sid} />}</Account>,
+  <Account>
+    {(sid, showAccess) => (
+      <Workspace showAccess={showAccess} key={sid} profile={sid} />
+    )}
+  </Account>,
 );

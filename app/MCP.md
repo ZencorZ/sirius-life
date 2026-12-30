@@ -14,7 +14,7 @@ npm.cmd ci
 npm.cmd run build
 npm.cmd run migrate:pg
 npm.cmd run test:mcp:pg
-npm.cmd run admin -- pg invite
+npm.cmd run admin -- pg invite test_user
 npm.cmd run dev:mcp
 ```
 
