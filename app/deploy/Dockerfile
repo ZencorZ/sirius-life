@@ -11,6 +11,7 @@ RUN npm ci --omit=dev --workspace @life/api --no-audit --no-fund
 
 FROM base AS staging
 COPY --from=deps /life/ ./
+COPY deploy/proxy.mjs deploy/probe.mjs ./
 USER node
 RUN node --input-type=module -e "import {hash,verify} from 'argon2'; if(!await verify(await hash('synthetic'),'synthetic')) process.exit(1)"
 STOPSIGNAL SIGTERM

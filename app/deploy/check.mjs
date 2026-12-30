@@ -8,7 +8,9 @@ assert.equal(model.name, "sirius-life-staging");
 assert.deepEqual(Object.keys(services).sort(), [
   "check",
   "db",
+  "delivery",
   "migrate",
+  "proxy",
   "web",
 ]);
 assert.equal(model.networks.private.internal, true);
@@ -28,7 +30,7 @@ for (const [name, service] of Object.entries(services)) {
     name,
   );
   assert.deepEqual(service.profiles, [
-    name === "check" || name === "migrate" ? "jobs" : "staging",
+    ["check", "delivery", "migrate"].includes(name) ? "jobs" : "staging",
   ]);
   const secrets = service.secrets.map((s) => s.source).sort();
   if (name === "db") {
@@ -54,19 +56,35 @@ for (const [name, service] of Object.entries(services)) {
     );
     continue;
   }
-  assert.ok(!service.volumes?.length);
+  if (name === "delivery") {
+    assert.equal(service.volumes.length, 1);
+    assert.equal(service.volumes[0].target, "/delivery");
+    assert.equal(service.environment.LIFE_DELIVERY_DIR, "/delivery");
+  } else assert.ok(!service.volumes?.length);
   assert.equal(service.network_mode, "service:db");
   assert.equal(service.depends_on.db.condition, "service_healthy");
   assert.equal(service.user, "1000:1000");
-  const role = name === "migrate" ? "migrator" : "app";
-  assert.deepEqual(secrets, [role]);
+  if (name === "proxy") {
+    assert.deepEqual(secrets, ["certificate", "proof", "tls_key"]);
+    assert.deepEqual(service.entrypoint, ["node", "proxy.mjs"]);
+    assert.ok(service.healthcheck.test.length);
+    continue;
+  }
+  const secure = ["delivery", "web"].includes(name);
+  const role = ["delivery", "migrate"].includes(name) ? "migrator" : "app";
+  assert.deepEqual(secrets, secure ? [role, "proof"] : [role]);
   const env = service.environment;
   assert.equal(env.LIFE_PG_USER, "life_" + role);
   assert.equal(env.LIFE_PG_PASSWORD_FILE, "/run/secrets/" + role);
   assert.equal(env.LIFE_PG_PASSWORD, undefined);
   assert.equal(env.LIFE_MCP_ENABLED, "false");
   assert.equal(env.NODE_ENV, "test");
-  assert.equal(env.LIFE_MODE, "server");
+  assert.equal(env.LIFE_MODE, secure ? "secure-staging" : "server");
+  if (secure) {
+    assert.equal(env.LIFE_PROXY_SECRET_FILE, "/run/secrets/proof");
+    assert.equal(env.LIFE_WEB_ORIGIN, "https://localhost:8443");
+    assert.equal(env.LIFE_TRUSTED_PROXY, "127.0.0.1");
+  }
   assert.equal(env.LIFE_BIND_HOST, "127.0.0.1");
   assert.equal(env.LIFE_PG_HOST, "127.0.0.1");
 }

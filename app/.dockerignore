@@ -15,3 +15,5 @@
 !web/index.html
 **/*.test.ts
 **/e2e.ts
+!deploy/proxy.mjs
+!deploy/probe.mjs

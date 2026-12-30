@@ -22,13 +22,9 @@ case "${1:-}" in
     owner psql -X -v ON_ERROR_STOP=1 -d life_stage < grants.sql
     dc run --rm check ;;
   check) dc run --rm check ;;
-  web) dc up -d --wait web ;;
-  smoke)
-    dc exec -T web node --input-type=module -e '
-      for (const [path, code] of [["/",200],["/health/live",204],["/health/ready",204],["/api/tasks",401],["/api/inbox",401],["/runtime.mjs",404],["/mcp",404]]) {
-        const r = await fetch("http://127.0.0.1:8080"+path,{redirect:"manual"});
-        if (r.status !== code) throw Error(path+" unexpected status "+r.status);
-      }' ;;
+  web) dc up -d --wait web proxy ;;
+  smoke) dc exec -T proxy node probe.mjs smoke ;;
+  invite|reset-verified|revoke-invite) dc run --rm -T delivery admin "$1" ;;
   backup)
     file=${2:?new absolute dump path required}
     case "$file" in /*) ;; *) exit 2 ;; esac
@@ -48,6 +44,6 @@ case "${1:-}" in
     owner pg_restore --exit-on-error --single-transaction --no-owner --no-acl -d "$db" < "$file"
     dc run --rm -e LIFE_PG_DATABASE="$db" migrate check-schema
     owner psql -X -v ON_ERROR_STOP=1 -d "$db" -c 'SELECT count(*) FROM tasks; SELECT count(*) FROM journal_entries; SELECT count(*) FROM inbox_items;' ;;
-  stop) dc stop web ;;
-  *) echo 'config | build | db | migrate | check | web | smoke | backup FILE | restore FILE NEW_DB | stop' >&2; exit 2 ;;
+  stop) dc stop proxy web ;;
+  *) echo 'config | build | db | migrate | check | web | smoke | invite | reset-verified | revoke-invite | backup FILE | restore FILE NEW_DB | stop' >&2; exit 2 ;;
 esac

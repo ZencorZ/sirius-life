@@ -74,13 +74,49 @@ services:
     <<: *node
     profiles: [jobs]
     command: ["check-schema"]
+  delivery:
+    <<: *node
+    profiles: [jobs]
+    environment:
+      <<: *settings
+      LIFE_MODE: secure-staging
+      LIFE_WEB_ORIGIN: https://localhost:8443
+      LIFE_TRUSTED_PROXY: 127.0.0.1
+      LIFE_PROXY_SECRET_FILE: /run/secrets/proof
+      LIFE_PG_USER: life_migrator
+      LIFE_PG_PASSWORD_FILE: /run/secrets/migrator
+      LIFE_DELIVERY_DIR: /delivery
+    secrets: [migrator, proof]
+    volumes:
+      - type: bind
+        source: ${LIFE_SECRET_DIR:?required}/delivery
+        target: /delivery
+        bind: {create_host_path: false}
+    command: ["admin","invite"]
+  proxy:
+    <<: *node
+    environment: {NODE_ENV: test}
+    secrets: [proof, certificate, tls_key]
+    entrypoint: ["node","proxy.mjs"]
+    healthcheck:
+      test: ["CMD","node","probe.mjs"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
   web:
+    environment:
+      <<: *settings
+      LIFE_MODE: secure-staging
+      LIFE_WEB_ORIGIN: https://localhost:8443
+      LIFE_TRUSTED_PROXY: 127.0.0.1
+      LIFE_PROXY_SECRET_FILE: /run/secrets/proof
+    secrets: [app, proof]
     <<: *node
     build:
       context: ..
       dockerfile: deploy/Dockerfile
     healthcheck:
-      test: ["CMD","node","-e","if ((await fetch('http://127.0.0.1:8080/health/ready')).status !== 204) process.exit(1)","--input-type=module"]
+      test: ["CMD","node","-e","if ((await fetch('http://127.0.0.1:8080/health/ready')).status !== 403) process.exit(1)","--input-type=module"]
       interval: 15s
       timeout: 6s
       retries: 4
@@ -89,6 +125,12 @@ networks:
 volumes:
   pgdata: {}
 secrets:
+  proof:
+    file: ${LIFE_SECRET_DIR:?required}/proof
+  certificate:
+    file: ${LIFE_SECRET_DIR:?required}/certificate
+  tls_key:
+    file: ${LIFE_SECRET_DIR:?required}/tls_key
   admin:
     file: ${LIFE_SECRET_DIR:?absolute directory outside repository}/admin
   migrator:
