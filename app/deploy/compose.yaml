@@ -1,0 +1,97 @@
+name: sirius-life-staging
+x-common: &common
+  profiles: [staging]
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  pids_limit: 100
+  logging:
+    driver: json-file
+    options: {max-size: "5m", max-file: "3"}
+  stop_grace_period: 30s
+x-env: &settings
+  NODE_ENV: test
+  LIFE_MODE: server
+  LIFE_BIND_HOST: 127.0.0.1
+  LIFE_PORT: "8080"
+  LIFE_PG_HOST: 127.0.0.1
+  LIFE_PG_PORT: "5432"
+  LIFE_PG_DATABASE: life_stage
+  LIFE_PG_USER: life_app
+  LIFE_PG_PASSWORD_FILE: /run/secrets/app
+  LIFE_MCP_ENABLED: "false"
+x-node: &node
+  <<: *common
+  image: sirius-life-staging:${LIFE_REVISION:?provide reviewed commit}
+  pull_policy: never
+  user: "1000:1000"
+  group_add: ["999"]
+  network_mode: service:db
+  depends_on:
+    db: {condition: service_healthy}
+  mem_limit: 512m
+  cpus: 0.75
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+  environment: *settings
+  secrets: [app]
+services:
+  db:
+    <<: *common
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+    user: "999:999"
+    networks: [private]
+    mem_limit: 640m
+    cpus: 0.75
+    shm_size: 128m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+      - /var/run/postgresql:rw,uid=999,gid=999,mode=0770
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./bootstrap.sql:/docker-entrypoint-initdb.d/10-life.sql:ro
+    environment:
+      POSTGRES_USER: life_admin
+      POSTGRES_DB: life_stage
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    secrets: [admin, migrator, app]
+    command: ["postgres","-c","listen_addresses=127.0.0.1","-c","max_connections=32","-c","shared_buffers=96MB"]
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$$(cat /run/secrets/app) psql -X -h 127.0.0.1 -U life_app -d life_stage -Atqc 'select 1' | grep -qx 1"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+  migrate:
+    <<: *node
+    profiles: [jobs]
+    environment:
+      <<: *settings
+      LIFE_PG_USER: life_migrator
+      LIFE_PG_PASSWORD_FILE: /run/secrets/migrator
+    secrets: [migrator]
+    command: ["migrate"]
+  check:
+    <<: *node
+    profiles: [jobs]
+    command: ["check-schema"]
+  web:
+    <<: *node
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    healthcheck:
+      test: ["CMD","node","-e","if ((await fetch('http://127.0.0.1:8080/health/ready')).status !== 204) process.exit(1)","--input-type=module"]
+      interval: 15s
+      timeout: 6s
+      retries: 4
+networks:
+  private: {internal: true}
+volumes:
+  pgdata: {}
+secrets:
+  admin:
+    file: ${LIFE_SECRET_DIR:?absolute directory outside repository}/admin
+  migrator:
+    file: ${LIFE_SECRET_DIR:?absolute directory outside repository}/migrator
+  app:
+    file: ${LIFE_SECRET_DIR:?absolute directory outside repository}/app

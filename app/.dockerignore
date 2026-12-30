@@ -1,0 +1,17 @@
+**
+!package.json
+!package-lock.json
+!tsconfig.json
+!build-server.mjs
+!api/package.json
+!contracts/package.json
+!web/package.json
+!api/*.ts
+!api/*.sql
+!contracts/*.ts
+!web/*.ts
+!web/*.tsx
+!web/*.css
+!web/index.html
+**/*.test.ts
+**/e2e.ts
