@@ -1,3 +1,5 @@
+import type { InboxService } from "./inbox";
+import { registerInbox } from "./inbox-tools";
 import type { JournalService } from "./journal";
 import { registerJournal } from "./journal-tools";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -16,6 +18,7 @@ const key = { key: z.uuid() },
 const task = z.strictObject({
   ...current,
   ...fields,
+  details: z.string().nullable(),
   completed_at: z.string().nullable(),
 });
 const mutation = z.strictObject({
@@ -64,9 +67,11 @@ export async function serveTasks(
   actor: Actor,
   service: TaskService,
   journal: JournalService,
+  inbox: InboxService,
 ) {
   const server = new McpServer({ name: "sirius-life", version: "0.2.0" });
   registerJournal(server, actor, journal);
+  registerInbox(server, actor, inbox);
   const error = (text: string) => ({
     isError: true,
     content: [{ type: "text" as const, text }],

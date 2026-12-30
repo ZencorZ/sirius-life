@@ -69,7 +69,7 @@ type Result = {
   moodVersion?: number;
   proposal?: string;
 };
-async function change(
+export async function change(
   tx: Sql,
   a: Actor,
   c: JournalCommand,

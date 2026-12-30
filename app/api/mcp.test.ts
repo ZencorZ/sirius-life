@@ -13,7 +13,7 @@ import { start } from "./start";
 import { launch, client } from "./oauth";
 import { scopes } from "./task-service";
 import { localDay } from "@life/contracts";
-const callback = "http://localhost:55723/callback";
+const callback = "http://localhost:55823/callback";
 const fixtureDb = process.argv.includes("--embedded")
   ? undefined
   : await fixture();
@@ -22,7 +22,7 @@ const open = () => fixtureDb?.open() ?? embedded(path);
 const codes = await invites(open(), 2);
 const db = open();
 const { app, url } = await start(0, db);
-const { issuer, resource, close } = await launch(db, app, 55722, 55723);
+const { issuer, resource, close } = await launch(db, app, 55822, 55823);
 const browser = await chromium.launch({ channel: "msedge" });
 const receiver = createServer((req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -30,7 +30,7 @@ const receiver = createServer((req, res) => {
   res.end("OAuth callback");
 });
 await new Promise<void>((resolve, reject) =>
-  receiver.once("error", reject).listen(55723, "127.0.0.1", resolve),
+  receiver.once("error", reject).listen(55823, "127.0.0.1", resolve),
 );
 const clients: Client[] = [];
 const key = () => crypto.randomUUID();
@@ -122,7 +122,7 @@ try {
     );
     const call = async (name: string, args: Record<string, unknown>) => {
       const r = await sdk.callTool({
-        name: name.startsWith("journal_") ? name : "tasks_" + name,
+        name: /^(journal|inbox)_/.test(name) ? name : "tasks_" + name,
         arguments: args,
       });
       assert.ok(!JSON.stringify(r).includes(token));
@@ -323,7 +323,10 @@ try {
   await p.getByText("Применить мой черновик").waitFor();
   assert.equal(await text.inputValue(), "Browser draft");
   await click("Применить мой черновик");
-  await p.getByText("Browser draft", { exact: true }).waitFor();
+  await p
+    .locator(".diary .note")
+    .getByText("Browser draft", { exact: true })
+    .waitFor();
   assert.equal(
     (await jr.call("journal_get", { id: eid })).structuredContent?.text,
     "Browser draft",
@@ -365,6 +368,52 @@ try {
   assert.deepEqual(journalDay?.marks, [
     { day: input.day, mood: null, moodVersion: 3 },
   ]);
+  await forbidden(call, "inbox_list", {});
+  const inbox = await login("inbox:read inbox:write"),
+    full = await login("inbox:read inbox:write tasks:write journal:write"),
+    foreign = await login("inbox:read inbox:write", other);
+  const capture = { key: key(), text: "Synthetic inbox capture" };
+  const receipt = (await inbox.call("inbox_create", capture))
+    .structuredContent!;
+  assert.ok(receipt?.id);
+  assert.deepEqual(
+    (await inbox.call("inbox_create", capture)).structuredContent,
+    receipt,
+  );
+  await forbidden(foreign.call, "inbox_get", { id: receipt.id });
+  const routing = { ...receipt, key: key(), day: input.day };
+  for (const tool of ["inbox_route_task", "inbox_route_journal"])
+    await forbidden(inbox.call, tool, routing);
+  await p.bringToFront();
+  await click("Входящие");
+  await click("Изменить");
+  const field = p.getByLabel("Текст входящего");
+  await field.fill("Inbox draft");
+  assert.equal(
+    (
+      await inbox.call("inbox_edit", {
+        ...receipt,
+        key: key(),
+        text: "External edit",
+      })
+    ).structuredContent?.version,
+    2,
+  );
+  await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await p.getByText("Сохранённая версия изменилась").waitFor();
+  assert.equal(await field.inputValue(), "Inbox draft");
+  await click("Применить мой текст");
+  await p.getByText("Изменения сохранены").waitFor();
+  const routed = (
+    await full.call("inbox_route_journal", { ...routing, version: 3 })
+  ).structuredContent;
+  assert.equal(
+    (await jr.call("journal_get", { id: routed?.targetId })).structuredContent
+      ?.text,
+    "Inbox draft",
+  );
+  await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await p.getByText("Всё разобрано").waitFor();
   const stale = await proposal(4);
   assert.equal(await approve(page, stale), 409);
   assert.equal(
@@ -412,7 +461,7 @@ try {
   ).structuredContent?.proposal;
   assert.ok(pending);
   const grants = p.getByRole("button", { name: "Отозвать доступ" });
-  for (let count = 7; count > 0; count--) {
+  for (let count = 9; count > 0; count--) {
     await grants.first().click();
     await p.waitForFunction(
       (n) =>
@@ -423,6 +472,7 @@ try {
     );
   }
   assert.equal((await fetch(resource, { headers })).status, 401);
+  assert.equal((await fetch(resource, { headers: full.headers })).status, 401);
   assert.equal(await approve(p, pending), 409);
   assert.equal((await fetch(resource, { headers: j.headers })).status, 401);
   await db.query("update mcp_grants set expires=now()");
@@ -430,6 +480,8 @@ try {
   const log = JSON.stringify((await db.query("select * from mcp_audit")).rows);
   assert.ok(
     log.includes("approve") &&
+      !log.includes(capture.text) &&
+      !log.includes("Inbox draft") &&
       !log.includes(note.text) &&
       !log.includes("Browser draft") &&
       !log.includes("Changed") &&

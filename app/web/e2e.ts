@@ -119,7 +119,7 @@ try {
         await other.getByText("Temporary").click();
         other.once("dialog", (d) => d.accept());
         await other.getByRole("button", { name: "Удалить" }).click();
-        await other.locator("form").waitFor({ state: "hidden" });
+        await other.getByLabel("Название").waitFor({ state: "hidden" });
         await other.getByText("Sample").waitFor();
         await click("Сохранить");
         await p.getByText(/Задача удалена/).waitFor();
@@ -255,6 +255,43 @@ try {
       p.once("dialog", (d) => d.accept());
       await click("Удалить запись");
       await p.getByText("Записей нет").waitFor();
+      await click("Сегодня");
+      const quick = p.getByLabel("Текст во входящие"),
+        long = "Длинный текст ".repeat(16).trim() + width;
+      await quick.fill(long);
+      await click("Во входящие");
+      await p
+        .getByText("Сохранено во входящих", { exact: false })
+        .first()
+        .waitFor();
+      await click("Входящие");
+      await click("В архив");
+      await click("Архив");
+      await click("Вернуть");
+      await click("К списку");
+      await click("В задачу");
+      const titleInput = p.getByLabel("Название задачи", { exact: true });
+      assert.equal(await titleInput.inputValue(), "");
+      await titleInput.fill("Разобрано");
+      await p.getByLabel("Дата распределения").fill("2031-12-24");
+      await fits();
+      await click("Перенести");
+      await p.getByText("Всё разобрано").waitFor();
+      await click("Планы");
+      await p.locator("article").getByText("Разобрано").click();
+      assert.equal(await p.locator(".taskDetails").textContent(), long);
+      await click("Отмена");
+      await click("Входящие");
+      await quick.fill("Из входящих");
+      await click("Во входящие");
+      await click("В дневник");
+      await p.getByLabel("Дата распределения").fill("2031-12-24");
+      await fits();
+      await click("Перенести");
+      await p.getByText("Всё разобрано").waitFor();
+      await click("Дневник");
+      await p.getByText("Из входящих", { exact: true }).click();
+      assert.equal(await p.getByLabel("Время записи").inputValue(), "");
       await click("Выйти");
       await p.getByLabel("Логин").waitFor();
       assert.equal(await p.locator("article").count(), 0);
