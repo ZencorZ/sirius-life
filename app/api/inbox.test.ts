@@ -18,10 +18,10 @@ for (const mode of ["embedded", "postgres"]) {
       const file = ".tools/test-" + key(),
         pg = mode === "postgres" ? await fixture() : undefined;
       const open = () => (pg ? pg.open() : embedded(file));
-      const codes = await invites(open());
+      const codes = await invites(open(), ["bravo", "alpha"]);
       let db = open();
       await db.exec(
-        "DROP TABLE inbox_items; ALTER TABLE tasks DROP COLUMN details; DELETE FROM schema_migrations WHERE name='005.sql'",
+        "DROP TABLE inbox_items; ALTER TABLE tasks DROP COLUMN details; DELETE FROM schema_migrations WHERE name>='005.sql'",
       );
       const owner = key();
       await db.query(

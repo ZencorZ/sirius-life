@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { csrf } from "./data";
-type Me = { login: string; sid: string };
+type Me = { login: string; sid: string; showAccess: boolean };
 const channel = new BroadcastChannel("life-auth");
 export function Account({
   children,
 }: {
-  children: (sid: string) => React.ReactNode;
+  children: (sid: string, showAccess: boolean) => React.ReactNode;
 }) {
   const [me, set] = useState<Me | null>(),
     [mode, choose] = useState("login"),
@@ -130,7 +130,7 @@ export function Account({
           )}
           {error && <small role="alert">{error}</small>}
         </div>
-        {children(me.sid)}
+        {children(me.sid, me.showAccess)}
       </>
     );
   const title =

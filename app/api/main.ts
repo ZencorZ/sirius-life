@@ -1,6 +1,11 @@
 import { postgres } from "./database";
 import { start } from "./start";
-if (process.env.LIFE_MODE && process.env.LIFE_MODE !== "dev")
+if (
+  (process.env.LIFE_MODE && process.env.LIFE_MODE !== "dev") ||
+  ["LIFE_PROXY_SECRET_FILE", "LIFE_TRUSTED_PROXY", "LIFE_WEB_ORIGIN"].some(
+    (k) => process.env[k] !== undefined,
+  )
+)
   throw Error("Use the dedicated server entry point");
 const pg = process.argv.includes("--postgres") ? postgres() : undefined;
 const { app, url } = await start(5173, pg ?? ".data");

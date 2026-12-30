@@ -199,7 +199,7 @@ export function Journal({
             date(original!.day) +
             "? Если это последняя запись за день, настроение снимется.",
         );
-        await send("/api/access", {
+        await send("/api/journal/decision", {
           target: "journal",
           action: yes ? "approve" : "reject",
           id: result.proposal,

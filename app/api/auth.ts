@@ -1,3 +1,5 @@
+import { sessionCookie, verifiedProxy } from "./web-policy";
+import { reserve, release, prune } from "./throttle";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import cookie from "@fastify/cookie";
 import csrf from "@fastify/csrf-protection";
@@ -17,44 +19,54 @@ const credentials = z.strictObject({
 const code = z.string().regex(/^[\w-]{43}$/);
 const encode = (pw: string) =>
   hash(pw, { type: argon2id, memoryCost: 65536, timeCost: 3, parallelism: 1 });
-const opts = { path: "/", httpOnly: true, sameSite: "strict" as const };
-const name = "life_local";
+const baseOpts = { path: "/", httpOnly: true, sameSite: "strict" as const };
+
 type Identity = { id: string; login: string; sid: string };
 export async function identity(db: Sql, req: FastifyRequest) {
-  return sessionIdentity(db, req.cookies[name]);
+  const secure = !!verifiedProxy(req);
+  return sessionIdentity(db, req.cookies[sessionCookie(secure)], secure);
 }
-export async function sessionIdentity(db: Sql, token?: string) {
+export async function sessionIdentity(db: Sql, token?: string, secure = false) {
   if (!token || !code.safeParse(token).success) return;
   return (
     await db.query<Identity>(
       `UPDATE sessions s SET last_seen=now() FROM users u
- WHERE s.user_id=u.id AND u.active AND s.token_hash=$1 AND s.revoked_at IS NULL
+ WHERE s.user_id=u.id AND s.secure_web=$2 AND u.active AND s.token_hash=$1 AND s.revoked_at IS NULL
  AND s.expires_at>now() AND s.last_seen>now()-interval '24 hours'
  RETURNING u.id,u.login,s.id AS sid`,
-      [digest(token)],
+      [digest(token), secure],
     )
   ).rows[0];
 }
 const fail = (res: FastifyReply, status = 400) =>
   res.code(status).send({ error: "request failed" });
-export async function auth(app: FastifyInstance, db: Database) {
+export async function auth(app: FastifyInstance, db: Database, secure = false) {
+  const opts = { ...baseOpts, secure };
+  const name = sessionCookie(secure);
+  const csrfName = secure ? "__Host-life-csrf" : "_csrf";
   await app.register(cookie);
   await app.register(csrf, {
     cookieOpts: opts,
+    cookieKey: csrfName,
     getToken: (req) => String(req.headers["x-csrf-token"] ?? ""),
   });
   await app.register(limiter, { global: false });
   app.addHook("onRequest", (req, res, next) => {
     if (["GET", "HEAD"].includes(req.method)) return next();
-    if (req.headers.origin !== "http://" + req.headers.host)
-      return fail(res, 403);
+
     app.csrfProtection(req, res, next);
   });
   const dummy = await encode(secret());
-  const attempts = new Map<string, number[]>();
+
   let active = 0;
   const limit = {
-    config: { rateLimit: { max: 30, timeWindow: "15 minutes" } },
+    config: {
+      rateLimit: {
+        max: 30,
+        timeWindow: "15 minutes",
+        keyGenerator: (req: FastifyRequest) => verifiedProxy(req) ?? req.ip,
+      },
+    },
   };
   app.get("/api/auth/csrf", async (_, res) => ({ token: res.generateCsrf() }));
   for (const action of ["login", "register", "reset-password"]) {
@@ -66,16 +78,21 @@ export async function auth(app: FastifyInstance, db: Database) {
       ).safeParse(req.body);
       if (!parsed.success) return fail(res);
       const input = parsed.data;
-      const key = action + ":" + input.login,
-        now = Date.now();
-      for (const [k, v] of attempts)
-        if (v.at(-1)! < now - 900000) attempts.delete(k);
-      const hits = (attempts.get(key) ?? []).filter((t) => t > now - 900000);
-      if (hits.length >= 5 || active >= 2) return fail(res, 429);
-      hits.push(now);
-      attempts.set(key, hits);
+      if (active >= 2) return fail(res, 429);
+      const key = action + ":login:" + input.login;
       active++;
       try {
+        await prune(db);
+        if (
+          !(await reserve(
+            db,
+            action + ":ip:" + (verifiedProxy(req) ?? req.ip),
+            30,
+          ))
+        )
+          return fail(res, 429);
+        const until = await reserve(db, key, 5);
+        if (!until) return fail(res, 429);
         const account = (
           await db.query<{ id: string; password_hash: string }>(
             "SELECT id,password_hash FROM users WHERE login=$1 AND active",
@@ -110,11 +127,12 @@ export async function auth(app: FastifyInstance, db: Database) {
           }
           if (!login) {
             const used = await tx.query(
-              "UPDATE auth_tokens SET consumed_at=now() WHERE token_hash=$1 AND purpose=$2 AND user_id IS NOT DISTINCT FROM $3::uuid AND consumed_at IS NULL AND expires_at>now() RETURNING purpose",
+              "UPDATE auth_tokens SET consumed_at=now() WHERE token_hash=$1 AND purpose=$2 AND user_id IS NOT DISTINCT FROM $3::uuid AND invite_login IS NOT DISTINCT FROM $4::text AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at>clock_timestamp() RETURNING purpose",
               [
                 digest(code.parse("token" in input ? input.token : null)),
                 reset ? "reset" : "invite",
                 reset ? id : null,
+                reset ? null : input.login,
               ],
             );
             if (!used.rows.length) return false;
@@ -138,12 +156,12 @@ export async function auth(app: FastifyInstance, db: Database) {
           }
           if (!reset) {
             await tx.query(
-              "UPDATE sessions SET revoked_at=now() WHERE token_hash=$1",
-              [digest(req.cookies[name] ?? "")],
+              "UPDATE sessions SET revoked_at=now() WHERE token_hash=$1 AND secure_web=$2",
+              [digest(req.cookies[name] ?? ""), secure],
             );
             await tx.query(
-              "INSERT INTO sessions(user_id,token_hash) VALUES($1,$2)",
-              [id, digest(token)],
+              "INSERT INTO sessions(user_id,token_hash,secure_web) VALUES($1,$2,$3)",
+              [id, digest(token), secure],
             );
           }
           if (reset)
@@ -151,13 +169,14 @@ export async function auth(app: FastifyInstance, db: Database) {
               "UPDATE mcp_grants SET revoked=now() WHERE owner_id=$1 AND revoked IS NULL",
               [id],
             );
+          await release(tx, key, until);
           await audit(tx, action, id);
           return true;
         });
         if (!ok) return fail(res, login ? 401 : 400);
-        attempts.delete(key);
+
         if (!reset) res.setCookie(name, token, { ...opts, maxAge: 14 * 86400 });
-        res.clearCookie("_csrf", opts);
+        res.clearCookie(csrfName, opts);
         return res.code(204).send();
       } catch (e: any) {
         if (e.code === "23505") return fail(res);
@@ -167,10 +186,10 @@ export async function auth(app: FastifyInstance, db: Database) {
       }
     });
   }
-  app.get(
-    "/api/auth/me",
-    async (req, res) => (await identity(db, req)) ?? fail(res, 401),
-  );
+  app.get("/api/auth/me", async (req, res) => {
+    const me = await identity(db, req);
+    return me ? { ...me, showAccess: !secure } : fail(res, 401);
+  });
   app.get("/api/auth/sessions", async (req, res) => {
     const me = await identity(db, req);
     if (!me || req.headers["x-session-id"] !== me.sid) return fail(res, 401);
@@ -208,7 +227,7 @@ export async function auth(app: FastifyInstance, db: Database) {
         });
         if (!ok) return fail(res, 404);
         if (!target || target === me.sid)
-          res.clearCookie(name, opts).clearCookie("_csrf", opts);
+          res.clearCookie(name, opts).clearCookie(csrfName, opts);
         return res.code(204).send();
       },
     });

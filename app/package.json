@@ -13,6 +13,7 @@
     "server": "node dist/runtime.mjs serve",
     "server:migrate": "node dist/runtime.mjs migrate",
     "server:check": "node dist/runtime.mjs check-schema",
+    "test:security": "tsx --test api/security.test.ts",
     "test:runtime": "tsx --test api/runtime.test.ts",
     "test:mcp:embedded": "tsx api/mcp.test.ts --embedded",
     "test:journal": "tsx --test api/journal.test.ts",
