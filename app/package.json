@@ -8,6 +8,11 @@
     "contracts"
   ],
   "scripts": {
+    "build:server": "tsc && node build-server.mjs",
+    "server": "node dist/runtime.mjs serve",
+    "server:migrate": "node dist/runtime.mjs migrate",
+    "server:check": "node dist/runtime.mjs check-schema",
+    "test:runtime": "tsx --test api/runtime.test.ts",
     "test:mcp:embedded": "tsx api/mcp.test.ts --embedded",
     "test:journal": "tsx --test api/journal.test.ts",
     "dev:mcp": "tsx api/main.ts --postgres --mcp",
@@ -26,6 +31,7 @@
     "@modelcontextprotocol/client": "^2.6.0",
     "@types/node": "^24",
     "@types/oidc-provider": "^9.16.1",
+    "esbuild": "0.28.2",
     "playwright": "^1.55.0",
     "prettier": "^3",
     "tsx": "^4",

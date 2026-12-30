@@ -32,6 +32,15 @@ export async function server(path?: string | Database) {
   app.setErrorHandler((error: any, _, res) => {
     res.status(error.statusCode ?? 500).send({ error: "request failed" });
   });
+  app.get("/health/live", async (_, res) => res.code(204).send());
+  app.get("/health/ready", async (_, res) => {
+    try {
+      await migrate(db, true);
+      return res.code(204).send();
+    } catch {
+      return res.code(503).send();
+    }
+  });
   await auth(app, db);
   access(app, db);
   journalRoutes(app, db);
