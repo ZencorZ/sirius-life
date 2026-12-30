@@ -18,6 +18,7 @@ export type Task = z.infer<ReturnType<typeof taskFields>> & {
   id: string;
   version: number;
   completed_at: string | null;
+  details: string | null;
 };
 function taskFields() {
   return z.object(fields);
@@ -32,3 +33,4 @@ export function localDay(date: Date, timeZone: string) {
 }
 
 export * from "./journal";
+export * from "./inbox";

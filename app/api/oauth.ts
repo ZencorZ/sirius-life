@@ -1,3 +1,4 @@
+import { InboxService, inboxScopes } from "./inbox";
 import { JournalService, journalScopes } from "./journal";
 import { createServer, type IncomingMessage } from "node:http";
 import { generateKeyPairSync } from "node:crypto";
@@ -15,7 +16,7 @@ import {
 import { serveTasks } from "./tools";
 export const client = "sirius-local",
   callback = "http://localhost:5190/callback";
-const scopes = [...taskScopes, ...journalScopes];
+const scopes = [...taskScopes, ...journalScopes, ...inboxScopes];
 const labels = [
   "Чтение задач",
   "Создание и изменение задач",
@@ -23,6 +24,8 @@ const labels = [
   "Чтение дневника и настроения",
   "Запись дневника и настроения",
   "Предложения удаления записей дневника",
+  "Чтение входящих",
+  "Запись и распределение входящих",
 ];
 export async function launch(
   db: Database,
@@ -38,7 +41,8 @@ export async function launch(
   const metadata = issuer + "/.well-known/oauth-protected-resource/mcp";
   const csrf = secret(),
     service = new TaskService(db),
-    journal = new JournalService(db);
+    journal = new JournalService(db),
+    inbox = new InboxService(db);
   // Only this issuer can resolve its opaque access tokens. Keys never leave this process.
   const provider = new Provider(issuer, {
     jwks: {
@@ -172,7 +176,7 @@ export async function launch(
           Number(req.headers["content-length"]) > 32768
         )
           return end(413);
-        return await serveTasks(req, res, actor, service, journal);
+        return await serveTasks(req, res, actor, service, journal, inbox);
       }
       if (path?.startsWith("/consent/")) {
         const i = await provider.interactionDetails(req, res);

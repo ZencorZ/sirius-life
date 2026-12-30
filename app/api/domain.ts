@@ -11,7 +11,7 @@ export const list = (
 ) =>
   db
     .query<Task>(
-      "SELECT id,title,day::text,show_on_calendar,version,completed_at FROM tasks LEFT JOIN completions USING(owner_id,id) WHERE owner_id=$1 AND ($2::uuid IS NULL OR id=$2) AND ($3::date IS NULL OR day=$3) ORDER BY day,id LIMIT $4 OFFSET $5",
+      "SELECT id,title,details,day::text,show_on_calendar,version,completed_at FROM tasks LEFT JOIN completions USING(owner_id,id) WHERE owner_id=$1 AND ($2::uuid IS NULL OR id=$2) AND ($3::date IS NULL OR day=$3) ORDER BY day,id LIMIT $4 OFFSET $5",
       [owner, id ?? null, day ?? null, limit ?? null, offset],
     )
     .then((r) => r.rows);
@@ -25,7 +25,13 @@ export type Change =
       show_on_calendar?: boolean;
       version: number;
     };
-export async function apply(tx: Sql, owner: string, key: string, c: Change) {
+export async function apply(
+  tx: Sql,
+  owner: string,
+  key: string,
+  c: Change,
+  details: string | null = null,
+) {
   // Serialize retries before reading receipts. UUID casts normalize case.
   await tx.query(
     "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text || $2::uuid::text,0))",
@@ -44,8 +50,8 @@ export async function apply(tx: Sql, owner: string, key: string, c: Change) {
   const ids = [owner, id];
   if (c.action === "create") {
     await tx.query(
-      "INSERT INTO tasks(owner_id,id,title,day,show_on_calendar) VALUES($1,$2,$3,$4,$5)",
-      [...ids, c.title, c.day, c.show_on_calendar],
+      "INSERT INTO tasks(owner_id,id,title,day,show_on_calendar,details) VALUES($1,$2,$3,$4,$5,$6)",
+      [...ids, c.title, c.day, c.show_on_calendar, details],
     );
   } else {
     const row = (

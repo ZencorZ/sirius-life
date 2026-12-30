@@ -8,6 +8,7 @@
     "contracts"
   ],
   "scripts": {
+    "test:inbox": "tsx --test api/inbox.test.ts",
     "test:mcp:embedded": "tsx api/mcp.test.ts --embedded",
     "test:journal": "tsx --test api/journal.test.ts",
     "dev:mcp": "tsx api/main.ts --postgres --mcp",
