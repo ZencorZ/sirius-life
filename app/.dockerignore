@@ -18,3 +18,4 @@
 !deploy/proxy.mjs
 !deploy/probe.mjs
 !deploy/browser.mjs
+!deploy/production-edge.mjs

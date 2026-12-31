@@ -14,11 +14,12 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-for (const pg of [false, true]) {
+for (const kind of ["embedded", "pg", "private-peer"] as const) {
+  const pg = kind === "pg";
   if (pg && !process.env.LIFE_PG_PASSWORD) continue;
   test(
     "Secure staging " +
-      (pg ? "PG" : "PGlite") +
+      (pg ? "PG" : kind === "private-peer" ? "PGlite private proxy peer" : "PGlite") +
       " proxy, scoped sessions, invite race, restart and lockout",
     async (t) => {
       const f = pg ? await fixture() : undefined;
@@ -108,7 +109,7 @@ for (const pg of [false, true]) {
       );
       const profile = {
         origin: "https://life.example.test",
-        peer: "127.0.0.1" as const,
+        peer: kind === "private-peer" ? "172.29.40.3" : "127.0.0.1",
         proof: secret(),
       };
       let app = await server(db, profile);
@@ -131,7 +132,7 @@ for (const pg of [false, true]) {
           route: string,
           payload?: object,
           extra: Record<string, string> = {},
-          remoteAddress = "127.0.0.1",
+          remoteAddress = profile.peer,
         ) {
           const r = await app.inject({
             url: "/api/" + route,
@@ -187,6 +188,11 @@ for (const pg of [false, true]) {
         (await a.call("auth/csrf", undefined, {}, "192.0.2.1")).statusCode,
         403,
       );
+      if (kind === "private-peer")
+        assert.equal(
+          (await a.call("auth/csrf", undefined, {}, "127.0.0.1")).statusCode,
+          403,
+        );
       for (const c of [a, b]) {
         assert.equal((await c.call("auth/csrf")).statusCode, 200);
         assert.ok(c.jar.has("__Host-life-csrf"));
