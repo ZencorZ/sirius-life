@@ -82,6 +82,46 @@ for (const mode of ["embedded", "postgres"]) {
       }
       const a = await signup("alpha"),
         b = await signup("bravo");
+      const lookup = { section: "inbox", query: "ёж_%'\\", limit: 1 };
+      for (const query of ["", "  ", "x".repeat(161), "\0"])
+        assert.equal(
+          (await a.call("search", { ...lookup, query })).statusCode,
+          400,
+        );
+      for (const bad of [
+        { section: "users" },
+        { limit: 26 },
+        { offset: -1 },
+        { owner_id: owner },
+      ])
+        assert.equal(
+          (await a.call("search", { ...lookup, ...bad })).statusCode,
+          400,
+        );
+      const ids = [];
+      for (const text of ["ЁЖ_%'\\", "ёж_%'\\2", "ёжxyz"]) {
+        const result = (
+          await a.call("inbox", { action: "create", key: key(), text })
+        ).json();
+        ids.push(result.id);
+      }
+      const first = (await a.call("search", lookup)).json();
+      assert.equal(first.more, true);
+      const nextPage = (await a.call("search", { ...lookup, offset: 1 })).json();
+      assert.equal(nextPage.more, false);
+      assert.deepEqual(
+        [first.items[0].id, nextPage.items[0].id].sort(),
+        ids.slice(0, 2).sort(),
+      );
+      assert.deepEqual((await b.call("search", lookup)).json().items, []);
+      for (const id of ids)
+        await a.call("inbox", {
+          action: "archive",
+          id,
+          version: 1,
+          key: key(),
+        });
+      assert.deepEqual((await a.call("search", lookup)).json().items, []);
       const send = (payload?: object) => a.call("inbox", payload);
       const create = {
         action: "create",

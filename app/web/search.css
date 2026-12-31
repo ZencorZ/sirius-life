@@ -1,0 +1,42 @@
+.globalSearch {
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.globalSearch form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.globalSearch input {
+  min-width: 0;
+  width: 100%;
+  max-width: none;
+  border: 1px solid #b8d1c7;
+  border-radius: 14px;
+  padding: 10px;
+  font: inherit;
+  background: white;
+  color: inherit;
+}
+.globalSearch .hit {
+  display: grid;
+  width: 100%;
+  justify-content: stretch;
+  text-align: left;
+  gap: 4px;
+  padding: 12px;
+  background: #f3f8f6;
+  margin-bottom: 6px;
+  white-space: normal;
+}
+.globalSearch .hit:hover,
+.globalSearch .hit:focus-visible {
+  background: #deeee8;
+  outline: 2px solid #17695f;
+}
+.globalSearch h3 {
+  margin: 0 0 10px;
+}
+.globalSearch [role="status"]:not(:empty) {
+  padding: 10px 0;
+}

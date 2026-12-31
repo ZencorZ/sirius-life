@@ -1,3 +1,4 @@
+import { GlobalSearch } from "./search";
 import { InboxView } from "./inbox";
 import { Inbox } from "lucide-react";
 import { Journal } from "./journal";
@@ -38,10 +39,15 @@ function Workspace({
   showAccess: boolean;
 }) {
   const [tasks, setTasks] = useState<Task[]>([]),
-    [page, go] = useState(0),
+    [page, setPage] = useState(0),
     [editing, edit] = useState<Task | null | undefined>(),
     [error, fail] = useState(""),
     [busy, wait] = useState(true);
+  const [target, seek] = useState<{ section: string; id: string }>();
+  function go(p: number) {
+    seek(undefined);
+    setPage(p);
+  }
   const [now, tick] = useState(new Date());
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const today = localDay(now, zone);
@@ -154,6 +160,24 @@ function Workspace({
         <small>Остальные модули в разработке</small>
       </aside>
       <main>
+        <GlobalSearch
+          sid={profile}
+          select={async (section, id) => {
+            if (section === "tasks") {
+              if (busy || editing !== undefined) return false;
+              const fresh = await request(profile);
+              const match = fresh.find((i) => i.id === id);
+              if (!match) throw Error();
+              setTasks(fresh);
+              go(1);
+              edit(match);
+            } else {
+              seek({ section, id });
+              setPage(section === "journal" ? 4 : 5);
+            }
+            return true;
+          }}
+        />
         <div className="ibNav">
           {showAccess && (
             <AccessPanel
@@ -194,6 +218,7 @@ function Workspace({
           )}
         </header>
         <InboxView
+          target={target?.section === "inbox" ? target : undefined}
           sid={profile}
           page={page}
           go={go}
@@ -202,7 +227,12 @@ function Workspace({
             void run();
           }}
         />
-        <Journal sid={profile} page={page} today={today} />
+        <Journal
+          target={target?.section === "journal" ? target : undefined}
+          sid={profile}
+          page={page}
+          today={today}
+        />
         {page < 4 && (
           <>
             {page === 2 && (
