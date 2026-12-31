@@ -182,8 +182,8 @@ run_regression security-loopback 1 api/security.test.ts '^Secure staging PGlite 
 run_regression security-private 1 api/security.test.ts '^Secure staging PGlite private proxy peer proxy, scoped sessions, invite race, restart and lockout$'
 run_regression journal 1 api/journal.test.ts
 run_regression inbox 1 api/inbox.test.ts
-run_regression edge 4 deploy/production-edge.test.mjs
-echo 'All 16 mapped local regression cases PASS'
+run_regression edge 6 deploy/production-edge.test.mjs
+echo 'All 18 mapped local regression cases PASS'
 
 # Ephemeral, separate synthetic credential material. No values emitted.
 for role in admin migrator app issuer; do
@@ -317,14 +317,14 @@ docker run --name "$browser" --network "$client_net" --ip 172.29.43.10 --read-on
  --mount "type=bind,src=$restart_control,dst=/run/life-restart-control,readonly" \
  --entrypoint node -i "sirius-life-browser:$LIFE_REVISION" deploy/production-browser-ci.mjs < "$input" > "$status" 2>&1 &
 runner=$!
-# Only actual HTTP gateway errors or explicitly correlated browser transport
-# disconnects may establish outage; the page cannot use a generic timeout.
-restart_down='^PROD_RESTART_DOWN (status=(502|503|504) transport=none|status=0 transport=(connection-reset|connection-closed|empty-response|http2-protocol))$'
-restart_direct_down='^PROD_RESTART_DIRECT_DOWN (status=(502|503|504) transport=none|status=0 transport=(connection-reset|connection-aborted))$'
+# Only explicit actual HTTP gateway errors may establish outage after the
+# bounded edge source fix. Transport failures are diagnostics, not success.
+restart_down='^PROD_RESTART_DOWN status=(502|503|504) transport=none$'
+restart_direct_down='^PROD_RESTART_DIRECT_DOWN status=(502|503|504) transport=none$'
 browser_diagnostics() {
   # Only bounded status/byte counts, presence/exact-policy flags, known TLS codes,
   # and fixed stage labels; never raw headers, body, tokens or exception messages.
-  grep -E '^QA probe [a-z0-9-]+ status=[0-9]{1,3} bytes=[0-9]+ hsts=[01] cache=(no-store|public-max-age-0|missing|other) csp=[01] cookie=[01] proof=[01] cors=[01]$|^QA tls error [a-z0-9-]+ code=[A-Z0-9_]+$|^QA failed at [a-zA-Z0-9 _-]+$|^PROD_TLS_PROBES_PASS$|^PROD_RESTART_READY$|^PROD_RESTART_DIRECT_BASELINE_PASS$|^PROD_RESTART_UP status=200$|^QA restart read phase=(down|up) status=[0-9]{1,3} transport=(none|connection-reset|connection-closed|empty-response|http2-protocol|client-timeout|client-abort|unknown-network|other|inconsistent) elapsed_ms=[0-9]{1,5}$|^QA restart direct phase=(baseline|down) status=[0-9]{1,3} transport=(none|connection-reset|connection-aborted|client-timeout|invalid-response|unknown-network) elapsed_ms=[0-9]{1,5}$|'"$restart_down|$restart_direct_down" "$status" >&2 || :
+  grep -E '^QA probe [a-z0-9-]+ status=[0-9]{1,3} bytes=[0-9]+ hsts=[01] cache=(no-store|public-max-age-0|missing|other) csp=[01] cookie=[01] proof=[01] cors=[01]$|^QA tls error [a-z0-9-]+ code=[A-Z0-9_]+$|^QA failed at [a-zA-Z0-9 _-]+$|^PROD_TLS_PROBES_PASS$|^PROD_RESTART_READY$|^PROD_RESTART_DIRECT_BASELINE_PASS$|^PROD_RESTART_UP status=200$|^QA restart gateway policy client=(browser|direct) empty=[01] cache=[01] safe=[01]$|^QA restart read phase=(down|up) status=[0-9]{1,3} transport=(none|connection-reset|connection-closed|empty-response|http2-protocol|client-timeout|client-abort|unknown-network|other|inconsistent) elapsed_ms=[0-9]{1,5}$|^QA restart direct phase=(baseline|down) status=[0-9]{1,3} transport=(none|connection-reset|connection-aborted|client-timeout|invalid-response|unknown-network) elapsed_ms=[0-9]{1,5}$|'"$restart_down|$restart_direct_down" "$status" >&2 || :
 }
 browser_failure() {
   browser_diagnostics

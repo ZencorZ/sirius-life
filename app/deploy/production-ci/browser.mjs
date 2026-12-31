@@ -218,7 +218,16 @@ try {
     }
     // Parsing/reading an invalid or interrupted successful response is an
     // assertion failure, never an outage classification.
-    return {status:response.status,body:response.ok&&response.headers.get("content-type")?.includes("json")?await response.json():null,cache:response.headers.get("cache-control")==="no-store",errorKind:"none"};
+    let body=null,empty=false;
+    if(response.ok&&response.headers.get("content-type")?.includes("json"))body=await response.json();
+    else if([502,503,504].includes(response.status)){
+     // A gateway error must be empty; read only its first chunk, not an
+     // unbounded response body. Unexpected data fails closed below.
+     const reader=response.body?.getReader();
+     if(!reader)empty=true;
+     else {const chunk=await reader.read();empty=chunk.done;if(!empty)void reader.cancel().catch(()=>{});}
+    }
+    return {status:response.status,body,empty,cache:response.headers.get("cache-control")==="no-store",safe:!response.headers.has("x-life-proxy")&&!response.headers.has("access-control-allow-origin"),errorKind:"none"};
    },{path,sid:a.sid,budget});
    if(r.errorKind==="network"&&failures.length===0)await delay(100);
   } finally { a.page.off("requestfailed",capture); }
@@ -267,7 +276,7 @@ try {
       try{assert(res.headers["content-type"]?.includes("application/json"));body=JSON.parse(Buffer.concat(chunks).toString("utf8"));}
       catch{invalid();return;}
      }
-     finish({status,body,cache:res.headers["cache-control"]==="no-store",transport:"none"});
+     finish({status,body,empty:size===0,cache:res.headers["cache-control"]==="no-store",safe:res.headers["set-cookie"]===undefined&&res.headers["x-life-proxy"]===undefined&&res.headers["access-control-allow-origin"]===undefined,transport:"none"});
     });
    });
    req.once("error",error=>{
@@ -285,7 +294,9 @@ try {
   // suppress an assertion or accept a direct or browser client timeout.
   assert.equal(directResult.status,"fulfilled");
   const direct=directResult.value;
-  assert((direct.transport==="none"&&unavailable.has(direct.status))||(direct.status===0&&["connection-reset","connection-aborted"].includes(direct.transport)));
+  assert(direct.transport==="none"&&unavailable.has(direct.status));
+  console.log("QA restart gateway policy client=direct empty="+Number(Boolean(direct.empty))+" cache="+Number(Boolean(direct.cache))+" safe="+Number(Boolean(direct.safe)));
+  assert(direct.empty&&direct.cache&&direct.safe);
   console.log("PROD_RESTART_DIRECT_DOWN status="+direct.status+" transport="+direct.transport);
   directDown=true;
   assert.equal(browserResult.status,"fulfilled");
@@ -299,9 +310,14 @@ try {
    const budget=Math.min(25000,remaining);
    const r=phase==="down"&&!directDown?await compareOutage(budget):await restartRead(phase,budget);
    if(performance.now()>=until)break;
-   if((r.status===0&&[...disconnectCodes.values()].includes(r.transport))||(unavailable.has(r.status)&&r.transport==="none")){
+   const gateway=unavailable.has(r.status)&&r.transport==="none";
+   const disconnected=r.status===0&&[...disconnectCodes.values()].includes(r.transport);
+   if(gateway||(phase==="up"&&disconnected)){
     if(phase==="down"){
-     assert(directDown);
+     console.log("QA restart gateway policy client=browser empty="+Number(Boolean(r.empty))+" cache="+Number(Boolean(r.cache))+" safe="+Number(Boolean(r.safe)));
+     assert(directDown&&gateway&&r.empty&&r.cache&&r.safe);
+     const current=(await a.page.context().cookies()).find(c=>c.name==="__Host-life");
+     assert.deepEqual(current,a.cookie);
      console.log("PROD_RESTART_DOWN status="+r.status+" transport="+r.transport);
      return;
     }
@@ -335,7 +351,7 @@ try {
  sameTasks(await a.call("/api/tasks"));
  step="restart independent HTTPS baseline";
  const directBaseline=await directRestartRead("baseline",6000);
- assert.equal(directBaseline.transport,"none");assert.equal(directBaseline.cache,true);sameTasks(directBaseline);
+ assert.equal(directBaseline.transport,"none");assert.equal(directBaseline.cache,true);assert.equal(directBaseline.safe,true);sameTasks(directBaseline);
  console.log("PROD_RESTART_DIRECT_BASELINE_PASS");
  step="restart waiting for verified stop";
  console.log("PROD_RESTART_READY");
