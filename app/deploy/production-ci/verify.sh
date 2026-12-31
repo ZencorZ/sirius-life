@@ -123,6 +123,9 @@ run_regression() {
   if guarded docker run --name "$regression" --label "io.sirius-life.ci-regression=$LIFE_REVISION" \
    --network none --cgroupns private --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --pids-limit 150 --memory 1024m --memory-swap 1024m --cpus .75 --tmpfs /tmp:rw,mode=1777,size=256m --tmpfs /life/.tools:rw,mode=1777,size=512m -e HOME=/tmp \
    --mount "type=bind,src=$CI_SOURCE/app/api,dst=/life/api,readonly" \
+   --mount "type=bind,src=$CI_SOURCE/app/contracts/recurrence.test.ts,dst=/life/contracts/recurrence.test.ts,readonly" \
+   --mount "type=bind,src=$CI_SOURCE/app/deploy/production-data-ci/legacy-seed.sql,dst=/life/deploy/production-data-ci/legacy-seed.sql,readonly" \
+   --mount "type=bind,src=$CI_SOURCE/app/deploy/production-data-ci/post-upgrade-seed.sql,dst=/life/deploy/production-data-ci/post-upgrade-seed.sql,readonly" \
    --mount "type=bind,src=$CI_SOURCE/app/.dockerignore,dst=/life/.dockerignore,readonly" \
    --mount "type=bind,src=$CI_SOURCE/app/deploy/Dockerfile,dst=/life/deploy/Dockerfile,readonly" \
    --mount "type=bind,src=$CI_SOURCE/app/deploy/production-edge.test.mjs,dst=/life/deploy/production-edge.test.mjs,readonly" \
@@ -188,7 +191,10 @@ run_regression security-private 1 api/security.test.ts '^Secure staging PGlite p
 run_regression journal 1 api/journal.test.ts
 run_regression inbox 1 api/inbox.test.ts
 run_regression edge 6 deploy/production-edge.test.mjs
-echo 'All 18 mapped local regression cases PASS'
+run_regression recurrence-engine 14 contracts/recurrence.test.ts
+run_regression recurrence-migration 1 api/recurring-task.test.ts '^Recurring tasks embedded: true populated 006 -> 007 preserves all old tables$'
+run_regression recurrence-state 1 api/recurring-task.test.ts '^Recurring tasks embedded: bounded real occurrence state, replay, restart and owner scopes$'
+echo 'All 34 mapped local regression cases PASS'
 # Additional exact reviewed raw wire suite, independent of the existing shards.
 . deploy/production-ci/edge-acceptance.inc
 run_edge_wire
@@ -260,6 +266,10 @@ SELECT NOT has_database_privilege('life_prod_app','postgres','CONNECT')
  AND NOT has_table_privilege('life_prod_issuer','tasks','SELECT')
  AND NOT has_table_privilege('life_prod_issuer','journal_entries','SELECT')
  AND NOT has_table_privilege('life_prod_issuer','inbox_items','SELECT')
+ AND NOT has_table_privilege('life_prod_app','task_series','SELECT,INSERT,UPDATE,DELETE')
+ AND NOT has_table_privilege('life_prod_app','task_occurrence_states','SELECT,INSERT,UPDATE,DELETE')
+ AND NOT has_table_privilege('life_prod_issuer','task_series','SELECT,INSERT,UPDATE,DELETE')
+ AND NOT has_table_privilege('life_prod_issuer','task_occurrence_states','SELECT,INSERT,UPDATE,DELETE')
  AND NOT has_column_privilege('life_prod_issuer','users','password_hash','SELECT')
  AND NOT has_column_privilege('life_prod_issuer','users','active','UPDATE')
  AND has_column_privilege('life_prod_issuer','users','created_at','UPDATE')
@@ -523,8 +533,8 @@ catalog_sql="SELECT line FROM (
 source_catalog=$(owner psql -XAtq -v ON_ERROR_STOP=1 -d life_prod -c "$catalog_sql" | sha256sum)
 restore_catalog=$(owner psql -XAtq -v ON_ERROR_STOP=1 -d "$restore" -c "$catalog_sql" | sha256sum)
 [[ "$source_catalog" = "$restore_catalog" ]]
-# Eight core table count and content digests; no row values emitted.
-for table in users sessions tasks receipts journal_entries journal_moods inbox_items schema_migrations; do
+# Original eight core and two recurrence table count and content digests; no row values emitted.
+for table in users sessions tasks receipts journal_entries journal_moods inbox_items schema_migrations task_series task_occurrence_states; do
   count="SELECT count(*) FROM public.$table"
   sql="SELECT to_jsonb(t)::text FROM public.$table t ORDER BY to_jsonb(t)::text"
   source_count=$(owner psql -XAtq -v ON_ERROR_STOP=1 -d life_prod -c "$count")
@@ -540,7 +550,7 @@ done
 admin psql -X -v ON_ERROR_STOP=1 -d life_prod -c "REVOKE CONNECT ON DATABASE $restore FROM life_prod_migrator"
 [[ "$(admin psql -XAtq -v ON_ERROR_STOP=1 -d life_prod -c "$restore_acl AND NOT has_database_privilege('life_prod_migrator','$restore','CONNECT')")" = t ]]
 restore_grant_pending=0
-echo 'Synthetic same-cluster independent DB restore: eight tables, application catalog and ACL PASS'
+echo 'Synthetic same-cluster independent DB restore: ten tables, application catalog and ACL PASS'
 
 capacity 900 8 3
 echo 'PRODUCTION_SHAPE_SMOKE_PASS (not full acceptance; no release artifact)'

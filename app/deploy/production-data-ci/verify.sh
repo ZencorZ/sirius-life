@@ -222,10 +222,10 @@ print(seed.replace("__ARGON_A__",a).replace("__ARGON_B__",b))
 PY
 guarded owner_sql "$src" -f - < "$qa/fixture.sql"
 rm "$qa/hash-a" "$qa/hash-b" "$qa/fixture.sql"
-# Old app can read exact history but cannot migrate; later complete grants use 006.
+# Old app can read exact history but cannot migrate; later complete grants remain restricted.
 owner_sql "$src" -c 'GRANT SELECT ON schema_migrations TO life_prod_app,life_prod_issuer'
 legacy_tables=(auth_audit auth_tokens completions inbox_items journal_entries journal_moods journal_proposals mcp_audit mcp_grants mcp_proposals receipts schema_migrations sessions tasks users)
-full_tables=(auth_audit auth_limits auth_tokens completions inbox_items journal_entries journal_moods journal_proposals mcp_audit mcp_grants mcp_proposals receipts schema_migrations sessions tasks users)
+full_tables=(auth_audit auth_limits auth_tokens completions inbox_items journal_entries journal_moods journal_proposals mcp_audit mcp_grants mcp_proposals receipts schema_migrations sessions task_occurrence_states task_series tasks users)
 check_tables() {
   local container=$1; shift
   [[ "$(owner_sql "$container" -c "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename COLLATE \"C\"")" = "$(printf '%s\n' "$@")" ]]
@@ -237,7 +237,7 @@ manifest() {
   for table in "${tables[@]}"; do
     json='to_jsonb(t)'; filter=''
     if [[ "$flavor" = preserved ]]; then
-      case "$table" in auth_tokens) json="to_jsonb(t)-'invite_login'-'revoked_at'";; sessions) json="to_jsonb(t)-'secure_web'";; schema_migrations) filter="WHERE name<>'006.sql'";; esac
+      case "$table" in auth_tokens) json="to_jsonb(t)-'invite_login'-'revoked_at'";; sessions) json="to_jsonb(t)-'secure_web'";; schema_migrations) filter="WHERE name NOT IN ('006.sql','007.sql')";; esac
     fi
     count=$(owner_sql "$container" -c "SELECT count(*) FROM public.$table $filter")
     [[ "$count" =~ ^[0-9]+$ && "$count" -gt 0 ]]
@@ -259,12 +259,13 @@ guarded runtime "$src_net" "$src_dir" "$src_ip" "$src_marker" app check-schema
 check_tables "$src" "${full_tables[@]}"
 guarded manifest "$src" preserved "$qa/after-upgrade"
 cmp -s "$qa/before-upgrade" "$qa/after-upgrade"
-[[ "$(owner_sql "$src" -c "SELECT string_agg(name,',' ORDER BY name) FROM schema_migrations")" = '001.sql,002.sql,003.sql,004.sql,005.sql,006.sql' ]]
-[[ "$(owner_sql "$src" -c "SELECT (SELECT count(*)=2 AND bool_and(NOT secure_web) FROM sessions) AND (SELECT count(*)=1 FROM auth_tokens WHERE purpose='invite' AND consumed_at IS NULL AND revoked_at IS NOT NULL AND invite_login IS NULL) AND (SELECT count(*)=1 FROM auth_tokens WHERE purpose='invite' AND consumed_at IS NOT NULL AND revoked_at IS NULL) AND (SELECT count(*)=1 FROM auth_tokens WHERE purpose='reset' AND consumed_at IS NULL AND revoked_at IS NULL) AND (SELECT count(*)=0 FROM auth_limits)")" = t ]]
-echo 'Production 005 to 006 populated migration: all 15 preexisting table row counts and content digests preserved; expected invite/session transition PASS'
+[[ "$(owner_sql "$src" -c "SELECT string_agg(name,',' ORDER BY name) FROM schema_migrations")" = '001.sql,002.sql,003.sql,004.sql,005.sql,006.sql,007.sql' ]]
+[[ "$(owner_sql "$src" -c "SELECT (SELECT count(*)=2 AND bool_and(NOT secure_web) FROM sessions) AND (SELECT count(*)=1 FROM auth_tokens WHERE purpose='invite' AND consumed_at IS NULL AND revoked_at IS NOT NULL AND invite_login IS NULL) AND (SELECT count(*)=1 FROM auth_tokens WHERE purpose='invite' AND consumed_at IS NOT NULL AND revoked_at IS NULL) AND (SELECT count(*)=1 FROM auth_tokens WHERE purpose='reset' AND consumed_at IS NULL AND revoked_at IS NULL) AND (SELECT count(*)=0 FROM auth_limits) AND (SELECT count(*)=0 FROM task_series) AND (SELECT count(*)=0 FROM task_occurrence_states)")" = t ]]
+echo 'Production 005 to 007 populated migration: all 15 preexisting table row counts and content digests preserved; expected invite/session transition and empty recurrence tables PASS'
 echo 'Synthetic data phase: authenticated local backup and simulated RPO marker'
 guarded owner_sql "$src" -f - < deploy/production-data-ci/post-upgrade-seed.sql
-# All 16 public tables now have fixture rows; source remains quiescent through dump.
+guarded owner_sql "$src" -f - < deploy/production-data-ci/post-007-seed.sql
+# All 18 public tables now have fixture rows; source remains quiescent through dump.
 guarded manifest "$src" full "$qa/snapshot"
 monotonic() { python3 -c 'import time;print(time.monotonic_ns())'; }
 snapshot_time=$(monotonic)
@@ -358,7 +359,7 @@ expect_denied() {
 }
 acl() {
   local container=$1
-  [[ "$(admin_sql "$container" -c "SELECT NOT has_database_privilege('life_prod_app','postgres','CONNECT') AND NOT has_database_privilege('life_prod_issuer','template1','CONNECT') AND NOT has_schema_privilege('life_prod_app','public','CREATE') AND NOT has_schema_privilege('life_prod_issuer','public','CREATE') AND NOT has_table_privilege('life_prod_issuer','tasks','SELECT') AND NOT has_table_privilege('life_prod_issuer','journal_entries','SELECT') AND NOT has_table_privilege('life_prod_issuer','inbox_items','SELECT') AND NOT has_column_privilege('life_prod_issuer','users','password_hash','SELECT') AND NOT has_column_privilege('life_prod_issuer','users','active','UPDATE') AND has_column_privilege('life_prod_issuer','users','created_at','UPDATE') AND NOT EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member WHERE r.rolname IN ('life_prod_issuer','life_prod_app','life_prod_migrator')) AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname IN ('life_prod_issuer','life_prod_app','life_prod_migrator') AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)) AND NOT has_table_privilege('life_prod_migrator','life_identity.cluster','INSERT,UPDATE,DELETE,TRUNCATE')")" = t ]]
+  [[ "$(admin_sql "$container" -c "SELECT NOT has_database_privilege('life_prod_app','postgres','CONNECT') AND NOT has_database_privilege('life_prod_issuer','template1','CONNECT') AND NOT has_schema_privilege('life_prod_app','public','CREATE') AND NOT has_schema_privilege('life_prod_issuer','public','CREATE') AND NOT has_table_privilege('life_prod_issuer','tasks','SELECT') AND NOT has_table_privilege('life_prod_issuer','journal_entries','SELECT') AND NOT has_table_privilege('life_prod_issuer','inbox_items','SELECT') AND NOT has_table_privilege('life_prod_app','task_series','SELECT,INSERT,UPDATE,DELETE') AND NOT has_table_privilege('life_prod_app','task_occurrence_states','SELECT,INSERT,UPDATE,DELETE') AND NOT has_table_privilege('life_prod_issuer','task_series','SELECT,INSERT,UPDATE,DELETE') AND NOT has_table_privilege('life_prod_issuer','task_occurrence_states','SELECT,INSERT,UPDATE,DELETE') AND NOT has_column_privilege('life_prod_issuer','users','password_hash','SELECT') AND NOT has_column_privilege('life_prod_issuer','users','active','UPDATE') AND has_column_privilege('life_prod_issuer','users','created_at','UPDATE') AND NOT EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member WHERE r.rolname IN ('life_prod_issuer','life_prod_app','life_prod_migrator')) AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname IN ('life_prod_issuer','life_prod_app','life_prod_migrator') AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)) AND NOT has_table_privilege('life_prod_migrator','life_identity.cluster','INSERT,UPDATE,DELETE,TRUNCATE')")" = t ]]
   # Positive issuer authentication first: distinguish denied fields/tables
   # below from missing CONNECT, a wrong password, or a broken server.
   [[ "$(role_cmd "$container" issuer psql -X -v ON_ERROR_STOP=1 -Atq -d life_prod -c 'SELECT current_user,current_database(),id,login,active FROM users ORDER BY id')" = "$(printf '%s\n' \
@@ -368,6 +369,10 @@ acl() {
   expect_denied "$container" issuer life_prod 'SELECT * FROM tasks'
   expect_denied "$container" issuer life_prod 'SELECT * FROM journal_entries'
   expect_denied "$container" issuer life_prod 'SELECT * FROM inbox_items'
+  expect_denied "$container" app life_prod 'SELECT * FROM task_series'
+  expect_denied "$container" app life_prod 'SELECT * FROM task_occurrence_states'
+  expect_denied "$container" issuer life_prod 'SELECT * FROM task_series'
+  expect_denied "$container" issuer life_prod 'SELECT * FROM task_occurrence_states'
   expect_denied "$container" issuer life_prod 'UPDATE users SET active=false WHERE false'
   expect_denied "$container" app life_prod 'CREATE TABLE public.data_gate_forbidden(id int)'
   expect_denied "$container" migrator life_prod 'UPDATE life_identity.cluster SET deployment_id=deployment_id'
@@ -411,5 +416,5 @@ print(f"Synthetic database recovery-time exercise: {(d-c)/1e9:.3f}s (decrypt, se
 PY
 [[ "$(docker image inspect -f '{{.Id}}' "$image")" = "$image_id" ]]
 capacity 900 8 3
-echo 'Distinct cluster encrypted backup/restore: all 16 tables, ACL and independent marker PASS'
+echo 'Distinct cluster encrypted backup/restore: all 18 tables, ACL and independent marker PASS'
 echo 'PRODUCTION_DATA_SYNTHETIC_PASS (local ephemeral encrypted backup, not off-host proof or release)'

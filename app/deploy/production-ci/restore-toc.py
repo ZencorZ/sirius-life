@@ -13,7 +13,7 @@ TABLES = {
     "auth_audit", "auth_limits", "auth_tokens", "completions", "inbox_items",
     "journal_entries", "journal_moods", "journal_proposals", "mcp_audit",
     "mcp_grants", "mcp_proposals", "receipts", "schema_migrations", "sessions",
-    "tasks", "users",
+    "task_occurrence_states", "task_series", "tasks", "users",
 }
 INDEXES = {"auth_limit_expiry", "inbox_queue", "journal_days", "live_invitation", "sessions_owner"}
 IDENT = r"[a-z_][a-z0-9_]{0,62}"
