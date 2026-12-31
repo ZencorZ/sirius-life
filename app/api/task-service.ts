@@ -1,3 +1,5 @@
+import { search } from "./search";
+import type { SearchInput } from "@life/contracts";
 import type { Database, Sql } from "./database";
 import { list, apply, type Change } from "./domain";
 import type { Command } from "@life/contracts";
@@ -90,6 +92,15 @@ async function propose(
     : 409;
 }
 export class TaskService {
+  search(a: Actor, input: SearchInput) {
+    return this.db.transaction(async (tx) => {
+      const scope = input.section + ":read",
+        grant = await authorized(tx, a);
+      if (!grant?.scopes.includes(scope) || !a.permissions.includes(scope))
+        return null;
+      return search(tx, a.owner, input);
+    });
+  }
   constructor(private db: Database) {}
   read(owner: string) {
     return list(this.db, owner);

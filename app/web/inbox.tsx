@@ -26,11 +26,13 @@ type Draft = {
   calendar: boolean;
 };
 export function InboxView({
+  target,
   sid,
   page,
   go,
   changed,
 }: {
+  target?: { id: string };
   sid: string;
   page: number;
   go: (p: number) => void;
@@ -69,6 +71,34 @@ export function InboxView({
       );
     return r.json();
   }
+  const consumed = useRef<typeof target>(undefined);
+  useEffect(() => {
+    if (!target || consumed.current === target) return;
+    consumed.current = target;
+    if (draft || busy) {
+      fail("Сначала завершите редактирование открытой записи.");
+      return;
+    }
+    archive(false);
+    let live = true;
+    request("/api/inbox")
+      .then((result) => {
+        if (!live) return;
+        const item = result.find((x: { id: string }) => x.id === target.id);
+        if (!item) {
+          fail("Запись больше недоступна.");
+          return;
+        }
+        set(result);
+        start(item, "edit");
+      })
+      .catch(() => {
+        if (live) fail("Не удалось открыть запись.");
+      });
+    return () => {
+      live = false;
+    };
+  }, [target, draft, busy]);
   async function refresh() {
     const n = ++seq.current;
     try {

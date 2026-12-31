@@ -33,10 +33,12 @@ function options() {
   ));
 }
 export function Journal({
+  target,
   sid,
   page,
   today,
 }: {
+  target?: { id: string };
   sid: string;
   page: number;
   today: string;
@@ -77,6 +79,38 @@ export function Journal({
       );
     return response.json();
   }
+  const consumed = useRef<typeof target>(undefined);
+  useEffect(() => {
+    if (!target || consumed.current === target) return;
+    consumed.current = target;
+    if (draft || busy) {
+      fail("Сначала завершите редактирование открытой записи.");
+      return;
+    }
+    search("");
+    filterByDay("");
+    filterByTone("");
+    let live = true;
+    send("/api/journal")
+      .then((result) => {
+        if (!live) return;
+        const item = result.entries.find(
+          (x: { id: string }) => x.id === target.id,
+        );
+        if (!item) {
+          fail("Запись больше недоступна.");
+          return;
+        }
+        set(result);
+        open(item, item);
+      })
+      .catch(() => {
+        if (live) fail("Не удалось открыть запись.");
+      });
+    return () => {
+      live = false;
+    };
+  }, [target, draft, busy]);
   async function refresh() {
     const n = ++sequence.current;
     try {
@@ -108,9 +142,9 @@ export function Journal({
     };
   }, [page]);
   const mark = (day: string) => data?.marks.find((m) => m.day === day) ?? empty;
-  function open(entry?: Entry) {
+  function open(entry?: Entry, current?: Mark) {
     const day = entry?.day ?? (page === 0 ? today : filter);
-    const base = mark(day);
+    const base = current ?? mark(day);
     edit({
       entry,
       day,
