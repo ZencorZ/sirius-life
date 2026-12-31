@@ -76,6 +76,7 @@ async function count(
     | "task_series"
     | "task_occurrence_states"
     | "account_preferences"
+    | "finance_accounts" | "finance_events" | "finance_postings"
     | "tasks"
     | "completions"
     | "journal_entries",
@@ -105,7 +106,7 @@ async function oldSnapshot(db: Sql, upgraded = false) {
   for (const table of oldTables) {
     const filter =
       table === "schema_migrations" && upgraded
-        ? "WHERE name NOT IN ('007.sql','008.sql','009.sql','010.sql')"
+        ? "WHERE name NOT IN ('007.sql','008.sql','009.sql','010.sql','011.sql')"
         : "";
     const rows = (
       await db.query<{ row: string }>(
@@ -123,7 +124,7 @@ for (const mode of ["embedded", "postgres"]) {
   test(
     "Recurring tasks " +
       mode +
-      ": true populated 006 -> 010 preserves all old tables",
+      ": true populated 006 -> 011 preserves all old tables",
     async (t) => {
       const fixture = await fresh(mode);
       const db = fixture.open();
@@ -156,6 +157,7 @@ for (const mode of ["embedded", "postgres"]) {
         [
           ...oldTables,
           "account_preferences",
+          "finance_accounts", "finance_events", "finance_postings",
           "task_occurrence_states",
           "task_series",
           "task_series_revisions",
@@ -168,6 +170,7 @@ for (const mode of ["embedded", "postgres"]) {
       assert.equal(await count(db, "task_series"), 0);
       assert.equal(await count(db, "task_occurrence_states"), 0);
       assert.equal(await count(db, "account_preferences"), 0);
+      for (const table of ["finance_accounts","finance_events","finance_postings"] as const) assert.equal(await count(db,table),0);
       assert.deepEqual(
         (
           await db.query<{ name: string }>(
@@ -185,6 +188,7 @@ for (const mode of ["embedded", "postgres"]) {
           "008.sql",
           "009.sql",
           "010.sql",
+          "011.sql",
         ],
       );
       assert.equal(await count(db, "tasks"), 2);
@@ -761,7 +765,7 @@ for (const mode of ["embedded", "postgres"]) {
   test(
     "Recurring tasks " +
       mode +
-      ": true 007 -> 010 preserves old occurrence and receipt",
+      ": true 007 -> 011 preserves old occurrence and receipt",
     async (t) => {
       const f = await fresh(mode),
         db = f.open();
@@ -821,6 +825,7 @@ for (const mode of ["embedded", "postgres"]) {
       await migrate(db);
       await migrate(db, true);
       assert.equal(await count(db, "account_preferences"), 0);
+      for (const table of ["finance_accounts","finance_events","finance_postings"] as const) assert.equal(await count(db,table),0);
       assert.deepEqual(
         (await db.query("SELECT payload,result FROM receipts")).rows,
         before,

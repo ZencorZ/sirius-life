@@ -73,7 +73,7 @@ async function fingerprint(db: Sql, names: readonly string[], upgraded = false) 
   const values = [];
   for (const name of names) {
     assert.ok(oldTables.includes(name as typeof oldTables[number]));
-    const filter = upgraded && name === "schema_migrations" ? "WHERE name<>'010.sql'" : "";
+    const filter = upgraded && name === "schema_migrations" ? "WHERE name NOT IN ('010.sql','011.sql')" : "";
     const rows = (
       await db.query<{ row: string }>(
         `SELECT to_jsonb(t)::text AS row FROM ${name} t ${filter} ORDER BY to_jsonb(t)::text COLLATE "C"`,
@@ -97,7 +97,7 @@ async function countReceipts(db: Sql, owner: string) {
 
 for (const mode of ["embedded", "postgres"]) {
   if (mode === "postgres" && !process.env.LIFE_PG_PASSWORD) continue;
-  test("Preferences " + mode + ": populated true 009 -> 010 preserves all 22 tables", async (t) => {
+  test("Preferences " + mode + ": populated true 009 -> 011 preserves all 22 tables", async (t) => {
     const f = await fresh(mode);
     const db = f.open();
     t.after(async () => { await db.close(); await f.remove(); });
@@ -109,10 +109,11 @@ for (const mode of ["embedded", "postgres"]) {
     await migrate(db);
     await migrate(db);
     await migrate(db, true);
-    assert.deepEqual(await tables(db), ["account_preferences", ...oldTables]);
+    assert.deepEqual(await tables(db), ["account_preferences", "finance_accounts", "finance_events", "finance_postings", ...oldTables].sort());
     assert.deepEqual(await fingerprint(db, oldTables, true), before);
     assert.equal(await countPrefs(db, A), 0);
     assert.equal(await countPrefs(db, B), 0);
+    for (const table of ["finance_accounts","finance_events","finance_postings"]) assert.equal((await db.query("SELECT * FROM "+table)).rows.length,0);
     const svc = new AccountPreferencesService(db, devPreferenceModules);
     const read = await svc.read(A);
     assert.notEqual(read, 403);
@@ -121,7 +122,7 @@ for (const mode of ["embedded", "postgres"]) {
     assert.deepEqual(read.navigation.visible_modules, ["tasks", "journal"]);
     assert.equal(await countPrefs(db, A), 0);
     const history = (await db.query<{ name: string }>("SELECT name FROM schema_migrations ORDER BY name")).rows;
-    assert.deepEqual(history.map((r) => r.name), Array.from({ length: 10 }, (_, i) => String(i + 1).padStart(3, "0") + ".sql"));
+    assert.deepEqual(history.map((r) => r.name), Array.from({ length: 11 }, (_, i) => String(i + 1).padStart(3, "0") + ".sql"));
   });
 
   test("Preferences " + mode + ": owner scope, lazy defaults, exact receipt and concurrent versions", async (t) => {

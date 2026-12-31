@@ -1,3 +1,4 @@
+import { dropFinanceFixture } from "./finance-test-fixture";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID as key } from "node:crypto";
@@ -20,6 +21,7 @@ for (const mode of ["embedded", "postgres"]) {
       const open = () => (pg ? pg.open() : embedded(file));
       const codes = await invites(open(), ["bravo", "alpha"]);
       let db = open();
+      await dropFinanceFixture(db);
       await db.exec(
         "DROP TABLE account_preferences,habit_day_states,habit_revisions,habits,task_occurrence_states,task_series_revisions,task_series,inbox_items; ALTER TABLE tasks DROP COLUMN details; DELETE FROM schema_migrations WHERE name>='005.sql'",
       );
