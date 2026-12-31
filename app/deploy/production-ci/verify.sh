@@ -18,6 +18,7 @@ client_net=sirius-life-ci-client
 ingress=sirius-life-ingress
 caddy=sirius-life-ci-caddy
 browser=sirius-life-ci-browser
+regression=sirius-life-ci-regression
 builder=life-production-ci-bounded
 caddy_image=caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 dc() { docker compose -p sirius-life-production -f deploy/production.compose.yaml --profile production --profile jobs "$@"; }
@@ -27,7 +28,7 @@ owner() { dc exec -T db sh -ec 'export PGPASSWORD="$(cat /run/secrets/migrator)"
 for name in "$client_net" "$ingress"; do
   if docker network inspect "$name" >/dev/null 2>&1; then echo 'CI network already exists'; exit 1; fi
 done
-for name in "$caddy" "$browser"; do
+for name in "$caddy" "$browser" "$regression"; do
   if docker container inspect "$name" >/dev/null 2>&1; then echo 'CI container already exists'; exit 1; fi
 done
 if docker volume inspect sirius-life-production_prod_pgdata >/dev/null 2>&1; then echo 'CI volume already exists'; exit 1; fi
@@ -37,10 +38,11 @@ ip -j route > "$LIFE_PROD_SECRET_DIR/routes.json"
 docker network ls -q | xargs -r docker network inspect > "$LIFE_PROD_SECRET_DIR/networks.json"
 python3 deploy/production-ci/networks.py "$LIFE_PROD_SECRET_DIR/routes.json" "$LIFE_PROD_SECRET_DIR/networks.json"
 rm "$LIFE_PROD_SECRET_DIR/routes.json" "$LIFE_PROD_SECRET_DIR/networks.json"
-ingress_created=0 client_created=0 builder_created=0 caddy_created=0 browser_created=0 composition_created=0
+ingress_created=0 client_created=0 builder_created=0 caddy_created=0 browser_created=0 regression_created=0 composition_created=0
 cleanup() {
   local error=$?
   trap - EXIT INT TERM
+  (( regression_created == 0 )) || docker rm -f "$regression" >/dev/null 2>&1 || error=1
   (( browser_created == 0 )) || docker rm -f "$browser" >/dev/null 2>&1 || error=1
   (( caddy_created == 0 )) || docker rm -f "$caddy" >/dev/null 2>&1 || error=1
   (( composition_created == 0 )) || dc down --timeout 30 >/dev/null || error=1
@@ -73,7 +75,7 @@ guarded() {
     if ! capacity 900 8 3; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; echo 'CI emergency capacity stop'; return 1; fi
     sleep 2
   done
-  wait "$pid"
+  wait "$pid" || return "$?"
   capacity 900 8 3
 }
 settle
@@ -87,18 +89,91 @@ for target in production production-edge browser; do
 done
 docker buildx rm "$builder" >/dev/null
 builder_created=0
-# Local regression suites run inside the exact built Node image with no external network.
-# Dockerfile excludes unit-test TS; the exact checkout is mounted read-only for tests.
+# Fresh per-test containers prevent accumulation of several PGlite instances' WASM
+# memory in one Node process. Never raise the previous 1 GiB/CPU/PIDs guard.
+# Node's supported tsx import loader executes the same reviewed test files.
 # Legacy embedded MCP browser suite requires msedge and web/dist; not portable here.
 # It remains an explicit open gate; actual production browser tests deny public MCP.
-settle
-guarded docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --pids-limit 150 --memory 1024m --memory-swap 1024m --cpus .75 --tmpfs /tmp:rw,mode=1777,size=256m --tmpfs /life/.tools:rw,mode=1777,size=512m -e HOME=/tmp \
- --mount "type=bind,src=$CI_SOURCE/app/api,dst=/life/api,readonly" \
- --mount "type=bind,src=$CI_SOURCE/app/.dockerignore,dst=/life/.dockerignore,readonly" \
- --mount "type=bind,src=$CI_SOURCE/app/deploy/Dockerfile,dst=/life/deploy/Dockerfile,readonly" \
- --mount "type=bind,src=$CI_SOURCE/app/deploy/production-edge.test.mjs,dst=/life/deploy/production-edge.test.mjs,readonly" \
- --mount "type=bind,src=$CI_SOURCE/app/deploy/production-edge.mjs,dst=/life/deploy/production-edge.mjs,readonly" \
- --entrypoint sh "sirius-life-browser:$LIFE_REVISION" -ec 'npm test && npm run test:runtime && npm run test:security && npm run test:journal && npm run test:inbox && node --test deploy/production-edge.test.mjs'
+# The previous run did not record its kernel/controller version. Require actual
+# cgroup v2 on this runner rather than assuming it from the Ubuntu image label.
+[[ "$(docker info -f '{{.CgroupVersion}}')" = 2 ]] || { echo 'Regression requires Docker cgroup v2' >&2; exit 1; }
+run_regression() {
+  local name=$1 expected=$2 file=$3 pattern=${4:-} rc=0 state log
+  local test_args=()
+  [[ -z "$pattern" ]] || test_args+=(--test-name-pattern "$pattern")
+  test_args+=("$file")
+  log="$LIFE_PROD_SECRET_DIR/regression-$name.log"
+  settle
+  regression_created=1
+  if guarded docker run --name "$regression" --label "io.sirius-life.ci-regression=$LIFE_REVISION" \
+   --network none --cgroupns private --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --pids-limit 150 --memory 1024m --memory-swap 1024m --cpus .75 --tmpfs /tmp:rw,mode=1777,size=256m --tmpfs /life/.tools:rw,mode=1777,size=512m -e HOME=/tmp \
+   --mount "type=bind,src=$CI_SOURCE/app/api,dst=/life/api,readonly" \
+   --mount "type=bind,src=$CI_SOURCE/app/.dockerignore,dst=/life/.dockerignore,readonly" \
+   --mount "type=bind,src=$CI_SOURCE/app/deploy/Dockerfile,dst=/life/deploy/Dockerfile,readonly" \
+   --mount "type=bind,src=$CI_SOURCE/app/deploy/production-edge.test.mjs,dst=/life/deploy/production-edge.test.mjs,readonly" \
+   --mount "type=bind,src=$CI_SOURCE/app/deploy/production-edge.mjs,dst=/life/deploy/production-edge.mjs,readonly" \
+   --entrypoint sh "sirius-life-browser:$LIFE_REVISION" -ec '
+    report() {
+      rc=$?
+      trap - EXIT
+      set +e
+      if [ -r /sys/fs/cgroup/memory.max ]; then printf "REGRESSION_CGROUP_LIMIT=%s\n" "$(cat /sys/fs/cgroup/memory.max)"; else rc=1; fi
+      if [ -r /sys/fs/cgroup/memory.peak ] && peak=$(cat /sys/fs/cgroup/memory.peak); then
+        printf "REGRESSION_CGROUP_PEAK=%s\n" "$peak"
+        case "$peak" in ""|*[!0-9]*|0) rc=1;; esac
+      else echo "REGRESSION_CGROUP_PEAK=unavailable"; rc=1
+      fi
+      if [ -r /sys/fs/cgroup/memory.events ]; then
+        awk '\''$1=="oom" || $1=="oom_kill" || $1=="max" {print "REGRESSION_CGROUP_" $1 "=" $2}'\'' /sys/fs/cgroup/memory.events
+        awk '\''$1=="oom" {a=1;ok1=($2==0)} $1=="oom_kill" {b=1;ok2=($2==0)} END{exit !(a&&b&&ok1&&ok2)}'\'' /sys/fs/cgroup/memory.events || rc=1
+      else rc=1
+      fi
+      exit "$rc"
+    }
+    trap report EXIT
+    test "$(cat /sys/fs/cgroup/memory.max)" = 1073741824
+    test -r /sys/fs/cgroup/memory.peak
+    node --max-old-space-size=256 --import tsx --test --test-reporter=tap --test-concurrency=1 "$@"
+   ' sh "${test_args[@]}" > "$log" 2>&1; then
+    rc=0
+  else
+    rc=$?
+  fi
+  echo "Regression $name exit $rc (expected $expected tests)"
+  # Test titles/counts and actual cgroup/exit diagnostics only, no raw test payload.
+  grep -E '^(ok |not ok |# (tests|pass|fail|cancelled|skipped|todo) |REGRESSION_CGROUP_|CI emergency capacity stop)' "$log" || :
+  state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.PidsLimit}} {{.HostConfig.NanoCpus}} {{.HostConfig.CgroupnsMode}}' "$regression")
+  echo "Regression container state: $state"
+  if [[ "$rc" != 0 || "$state" != 'exited 0 false 1073741824 1073741824 150 750000000 private' ]]; then
+    echo "Regression container failed: $name" >&2
+    return 1
+  fi
+  grep -qx "REGRESSION_CGROUP_LIMIT=1073741824" "$log"
+  grep -Eq '^REGRESSION_CGROUP_PEAK=[1-9][0-9]*$' "$log"
+  grep -qx "REGRESSION_CGROUP_oom=0" "$log"
+  grep -qx "REGRESSION_CGROUP_oom_kill=0" "$log"
+  grep -qx "# tests $expected" "$log"
+  grep -qx "# pass $expected" "$log"
+  for field in fail cancelled skipped todo; do grep -qx "# $field 0" "$log"; done
+  docker rm "$regression" >/dev/null
+  regression_created=0
+  rm "$log"
+}
+# Exact names on the pinned source: no absent/zero-count or skipped-case success.
+run_regression api-midnight 1 api/test.ts '^midnight$'
+run_regression api-tenant 1 api/test.ts '^tenant, receipts, optimistic locking and facts$'
+run_regression api-auth 1 api/test.ts '^Invites, scoped sessions, CSRF, isolation, revocation, reset and throttling$'
+run_regression runtime-config 1 api/runtime.test.ts '^server settings reject production, external hosts, implicit modes and missing credentials$'
+run_regression runtime-live 1 api/runtime.test.ts '^liveness survives schema drift, readiness fails closed without repairing or leaking$'
+run_regression prod-config 1 api/production.test.ts '^production admission is explicit, exact and topology/role restricted$'
+run_regression prod-guards 1 api/production.test.ts '^production is closed with missing admission, writable files or a forged config$'
+run_regression security-loopback 1 api/security.test.ts '^Secure staging PGlite proxy, scoped sessions, invite race, restart and lockout$'
+run_regression security-private 1 api/security.test.ts '^Secure staging PGlite private proxy peer proxy, scoped sessions, invite race, restart and lockout$'
+run_regression journal 1 api/journal.test.ts
+run_regression inbox 1 api/inbox.test.ts
+run_regression edge 4 deploy/production-edge.test.mjs
+echo 'All 15 mapped local regression cases PASS'
+
 # Ephemeral, separate synthetic credential material. No values emitted.
 for role in admin migrator app issuer; do
   openssl rand -hex 32 > "$LIFE_PROD_SECRET_DIR/$role"
