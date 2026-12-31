@@ -1,0 +1,80 @@
+name: Independent synthetic native data gate (not release)
+
+# This CI-only branch permits parallel synthetic data verification. It cannot satisfy
+# the separate combined production smoke, edge and data acceptance or deploy gates.
+# Owner branch push only; no fork/PR/dispatch, environment, secrets, or artifacts.
+on:
+  push:
+    branches: [ci/production-data-independent]
+
+permissions:
+  contents: read
+
+jobs:
+  production-data:
+    if: github.repository == 'ZencorZ/sirius-life' && github.event_name == 'push' && github.ref == 'refs/heads/ci/production-data-independent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      LIFE_REVISION: ${{ github.sha }}
+      REVIEWED_PRODUCTION: beae3b1e1b706667d962eb14b2250c57ebc1a805
+      REVIEWED_PRODUCTION_TREE: ae47d86305b7e2611138a1217792a2900d235fb5
+      REVIEWED_SMOKE: dd5975c43d42849c6b6d5aaec89df5f00d2fb681
+      REVIEWED_SMOKE_TREE: 829b2cbad7c045370ac81460056d4cc87048212f
+    steps:
+      - name: Fetch exact reviewed production source and standalone synthetic data-only delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = ZencorZ/sirius-life
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/ci/production-data-independent
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          [[ "$LIFE_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$LIFE_REVISION" = "$GITHUB_SHA"
+          test "$(uname -m)" = x86_64
+          export CI_SOURCE="$RUNNER_TEMP/life-production-data-source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git clone --no-tags --single-branch --branch ci/production-data-independent https://github.com/ZencorZ/sirius-life.git "$CI_SOURCE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$LIFE_REVISION" origin/ci/production-data-independent
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_PRODUCTION" "$LIFE_REVISION"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_SMOKE" "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_PRODUCTION^{tree}")" = "$REVIEWED_PRODUCTION_TREE"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_SMOKE^{tree}")" = "$REVIEWED_SMOKE_TREE"
+          git -C "$CI_SOURCE" checkout --detach "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION"
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          # Only this workflow and the seven pinned synthetic data helper files may differ
+          # from the exact reviewed smoke ancestor. No application/runtime/deploy change.
+          git -C "$CI_SOURCE" diff --name-only "$REVIEWED_SMOKE" "$LIFE_REVISION" | while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/production-data-independent.yml|app/deploy/production-data-ci/README.md|app/deploy/production-data-ci/archive.mjs|app/deploy/production-data-ci/archive.test.mjs|app/deploy/production-data-ci/fixture.test.ts|app/deploy/production-data-ci/legacy-seed.sql|app/deploy/production-data-ci/post-upgrade-seed.sql|app/deploy/production-data-ci/verify.sh) ;;
+              *) echo 'Unexpected independent synthetic data delta' >&2; exit 1 ;;
+            esac
+          done
+          test "$(git -C "$CI_SOURCE" diff --name-only "$REVIEWED_SMOKE" "$LIFE_REVISION" | wc -l)" = 8
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD:app/deploy/production-data-ci/README.md)" = fb7e34ca8a9b7a49c94b85c5098a38fd90eea867
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD:app/deploy/production-data-ci/archive.mjs)" = 543fd2c19c7a13cf924893d0f45779cbce27967d
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD:app/deploy/production-data-ci/archive.test.mjs)" = 21434f7653118135312fdc8ebda0dcaf68f51f13
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD:app/deploy/production-data-ci/fixture.test.ts)" = 0bd4acf3f81525ad3281f49c5e16dfdac52c7489
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD:app/deploy/production-data-ci/legacy-seed.sql)" = 5f52d080d08d697d80d69f9e6a69028226fe458b
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD:app/deploy/production-data-ci/post-upgrade-seed.sql)" = f682c523af0b705c4702663db2568316528c8dc6
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD:app/deploy/production-data-ci/verify.sh)" = 075bf2c740b9534430cc4fac353dd5b031b08f0e
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD:app/deploy/production-ci/restore-toc.py)" = 91ca5fa4d34e875208e3704d856b7bb7d4c7682d
+          printf 'CI_SOURCE=%s\n' "$CI_SOURCE" >> "$GITHUB_ENV"
+          docker version
+          docker buildx version
+      - name: Actual synthetic populated 005 upgrade and independent encrypted recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CI_SOURCE/app"
+          log="$RUNNER_TEMP/life-data-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.log"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,LIFE_REVISION,RUNNER_TEMP,CI_SOURCE \
+            timeout -k 30 1800 bash deploy/production-data-ci/verify.sh | tee "$log"
+          grep -qx 'PRODUCTION_DATA_SYNTHETIC_PASS (local ephemeral encrypted backup, not off-host proof or release)' "$log"
+          label="io.sirius-life.data-ci=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -z "$(docker ps -aq --filter "label=$label")"
+          test -z "$(docker network ls -q --filter "label=$label")"
+          test -z "$(docker volume ls -q --filter "label=$label")"
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          # No production/staging artifact, off-host or deployment action.
