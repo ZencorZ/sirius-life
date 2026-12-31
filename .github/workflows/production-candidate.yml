@@ -50,7 +50,7 @@ jobs:
           test -z "$(git -C "$CI_SOURCE" status --porcelain)"
           git -C "$CI_SOURCE" diff --name-only "$REVIEWED_STAGE" "$LIFE_REVISION" | while IFS= read -r file; do
             case "$file" in
-              .github/workflows/production-candidate.yml|app/deploy/production-ci/verify.sh|app/deploy/production-ci/networks.py|app/deploy/production-ci/compose-check.py|app/deploy/production-ci/inspect-check.py|app/deploy/production-ci/browser.mjs|app/deploy/production-ci/Caddyfile|app/deploy/production-ci/README.md) ;;
+              .github/workflows/production-candidate.yml|app/deploy/production-ci/verify.sh|app/deploy/production-ci/networks.py|app/deploy/production-ci/compose-check.py|app/deploy/production-ci/inspect-check.py|app/deploy/production-ci/browser.mjs|app/deploy/production-ci/Caddyfile|app/deploy/production-ci/README.md|app/deploy/production-ci/restore-toc.py) ;;
               *) echo "Unexpected candidate delta" >&2; exit 1 ;;
             esac
           done
@@ -194,7 +194,7 @@ jobs:
           test -z "$(git -C "$CI_SOURCE" status --porcelain)"
           git -C "$CI_SOURCE" diff --name-only "$REVIEWED_PRODUCTION" "$LIFE_REVISION" | while IFS= read -r file; do
             case "$file" in
-              .github/workflows/production-candidate.yml|app/deploy/production-ci/verify.sh|app/deploy/production-ci/networks.py|app/deploy/production-ci/compose-check.py|app/deploy/production-ci/inspect-check.py|app/deploy/production-ci/browser.mjs|app/deploy/production-ci/Caddyfile|app/deploy/production-ci/README.md) ;;
+              .github/workflows/production-candidate.yml|app/deploy/production-ci/verify.sh|app/deploy/production-ci/networks.py|app/deploy/production-ci/compose-check.py|app/deploy/production-ci/inspect-check.py|app/deploy/production-ci/browser.mjs|app/deploy/production-ci/Caddyfile|app/deploy/production-ci/README.md|app/deploy/production-ci/restore-toc.py) ;;
               *) echo "Unexpected candidate delta" >&2; exit 1 ;;
             esac
           done

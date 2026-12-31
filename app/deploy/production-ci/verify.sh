@@ -39,12 +39,17 @@ docker network ls -q | xargs -r docker network inspect > "$LIFE_PROD_SECRET_DIR/
 python3 deploy/production-ci/networks.py "$LIFE_PROD_SECRET_DIR/routes.json" "$LIFE_PROD_SECRET_DIR/networks.json"
 rm "$LIFE_PROD_SECRET_DIR/routes.json" "$LIFE_PROD_SECRET_DIR/networks.json"
 ingress_created=0 client_created=0 builder_created=0 caddy_created=0 browser_created=0 regression_created=0 composition_created=0
+restore_grant_pending=0
 cleanup() {
   local error=$?
   trap - EXIT INT TERM
   (( regression_created == 0 )) || docker rm -f "$regression" >/dev/null 2>&1 || error=1
   (( browser_created == 0 )) || docker rm -f "$browser" >/dev/null 2>&1 || error=1
   (( caddy_created == 0 )) || docker rm -f "$caddy" >/dev/null 2>&1 || error=1
+  # A failed restore still revokes its temporary connection grant before DB stop.
+  if (( restore_grant_pending )); then
+    admin psql -X -v ON_ERROR_STOP=1 -d life_prod -c "REVOKE CONNECT ON DATABASE $restore FROM life_prod_migrator" >/dev/null 2>&1 || error=1
+  fi
   (( composition_created == 0 )) || dc down --timeout 30 >/dev/null || error=1
   (( ingress_created == 0 )) || docker network rm "$ingress" >/dev/null || error=1
   (( client_created == 0 )) || docker network rm "$client_net" >/dev/null || error=1
@@ -344,21 +349,70 @@ echo 'Actual Caddy TLS, browser, tenant separation, proxy IP, TERM and replay PA
 # synthetic cluster. A distinct cluster, encrypted off-host copy, RPO/RTO remain mandatory.
 temp="$LIFE_PROD_SECRET_DIR/test.dump"
 restore="life_restore_$run"
+[[ "$restore" =~ ^life_restore_[a-f0-9]{16}$ ]]
+# PostgreSQL initdb/template0 already creates and owns public. Verify that both
+# copies have the same default metadata before excluding only redundant archive
+# SCHEMA/standard COMMENT entries; migrator must NEVER gain database CREATE.
+public_schema="SELECT nspowner::regrole::text='pg_database_owner' AND obj_description(oid,'pg_namespace')='standard public schema' AND has_schema_privilege('life_prod_migrator','public','USAGE') AND has_schema_privilege('life_prod_migrator','public','CREATE') AND NOT has_database_privilege('life_prod_migrator',current_database(),'CREATE') FROM pg_namespace WHERE nspname='public'"
+verify_public() {
+  [[ "$(admin psql -XAtq -v ON_ERROR_STOP=1 -d "$1" -c "$public_schema")" = t ]]
+}
+verify_public life_prod
 owner pg_dump -Fc -n public --no-owner --no-acl -d life_prod > "$temp"
 sha256sum "$temp" > "$temp.sha256"; sha256sum -c "$temp.sha256" >/dev/null
 admin createdb -T template0 "$restore"
+restore_grant_pending=1
 admin psql -X -v ON_ERROR_STOP=1 -d "$restore" -c "REVOKE ALL ON DATABASE $restore FROM PUBLIC; GRANT CONNECT ON DATABASE $restore TO life_prod_migrator; REVOKE ALL ON SCHEMA public FROM PUBLIC; GRANT USAGE,CREATE ON SCHEMA public TO life_prod_migrator"
-owner pg_restore --exit-on-error --single-transaction --no-owner --no-acl -d "$restore" < "$temp"
+verify_public "$restore"
+[[ "$(admin psql -XAtq -v ON_ERROR_STOP=1 -d "$restore" -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'")" = 0 ]]
+restore_acl="SELECT NOT has_database_privilege('life_prod_app','$restore','CONNECT') AND NOT has_database_privilege('life_prod_issuer','$restore','CONNECT')"
+[[ "$(admin psql -XAtq -v ON_ERROR_STOP=1 -d life_prod -c "$restore_acl")" = t ]]
+owner pg_restore --list < "$temp" > "$temp.list"
+python3 deploy/production-ci/restore-toc.py --verified-public-schema < "$temp.list" > "$temp.use-list"
+container_list="/tmp/life-restore-$run.toc"
+# Only the small validated TOC goes in the synthetic DB container's existing
+# private tmpfs; no credential/volume mount, privileges or source schema change.
+dc exec -T db sh -ec 'umask 077; set -C; cat > "$1"; test -f "$1"; test ! -L "$1"; test "$(stat -c %u:%a "$1")" = 999:600' sh "$container_list" < "$temp.use-list"
+sha256sum -c "$temp.sha256" >/dev/null
+if ! owner pg_restore --use-list="$container_list" --exit-on-error --single-transaction --no-owner --no-acl -d "$restore" < "$temp" 2> "$temp.restore-private.log"; then
+  echo 'Restore of validated application TOC failed; no data or raw PostgreSQL errors emitted' >&2
+  # Only bounded, known failure categories; raw restore diagnostics stay private.
+  grep -q 'ERROR:  permission denied' "$temp.restore-private.log" && echo 'Restore category: permission denied' >&2 || :
+  grep -q 'ERROR:  .*already exists' "$temp.restore-private.log" && echo 'Restore category: object already exists' >&2 || :
+  exit 1
+fi
+dc exec -T db rm -- "$container_list"
+verify_public life_prod
+verify_public "$restore"
+# Compare application table/constraint/index metadata as well as data below.
+# No schema, constraint, index, row or value is emitted to public CI logs.
+catalog_sql="SELECT line FROM (
+ SELECT 'TABLE:'||tablename AS line FROM pg_tables WHERE schemaname='public'
+ UNION ALL SELECT 'CONSTRAINT:'||c.relname||':'||k.conname||':'||pg_get_constraintdef(k.oid,true)
+ FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'
+ UNION ALL SELECT 'INDEX:'||indexname||':'||indexdef FROM pg_indexes WHERE schemaname='public'
+ ) AS catalog ORDER BY line COLLATE \"C\""
+source_catalog=$(owner psql -XAtq -v ON_ERROR_STOP=1 -d life_prod -c "$catalog_sql" | sha256sum)
+restore_catalog=$(owner psql -XAtq -v ON_ERROR_STOP=1 -d "$restore" -c "$catalog_sql" | sha256sum)
+[[ "$source_catalog" = "$restore_catalog" ]]
 # Eight core table count and content digests; no row values emitted.
 for table in users sessions tasks receipts journal_entries journal_moods inbox_items schema_migrations; do
   count="SELECT count(*) FROM public.$table"
   sql="SELECT to_jsonb(t)::text FROM public.$table t ORDER BY to_jsonb(t)::text"
-  [[ "$(owner psql -XAtq -d life_prod -c "$count")" = "$(owner psql -XAtq -d "$restore" -c "$count")" ]]
-  source_hash=$(owner psql -XAtq -d life_prod -c "$sql" | sha256sum)
-  restored_hash=$(owner psql -XAtq -d "$restore" -c "$sql" | sha256sum)
+  source_count=$(owner psql -XAtq -v ON_ERROR_STOP=1 -d life_prod -c "$count")
+  restore_count=$(owner psql -XAtq -v ON_ERROR_STOP=1 -d "$restore" -c "$count")
+  [[ "$source_count" =~ ^[0-9]+$ && "$source_count" = "$restore_count" ]]
+  source_hash=$(owner psql -XAtq -v ON_ERROR_STOP=1 -d life_prod -c "$sql" | sha256sum)
+  restored_hash=$(owner psql -XAtq -v ON_ERROR_STOP=1 -d "$restore" -c "$sql" | sha256sum)
   [[ "$source_hash" = "$restored_hash" ]]
 done
-[[ "$(admin psql -XAtq -d life_prod -c "SELECT NOT has_database_privilege('life_prod_app','$restore','CONNECT') AND NOT has_database_privilege('life_prod_issuer','$restore','CONNECT')")" = t ]]
-echo 'Synthetic same-cluster independent DB restore: eight tables and ACL PASS'
+[[ "$(admin psql -XAtq -v ON_ERROR_STOP=1 -d life_prod -c "$restore_acl")" = t ]]
+# End the migrator's temporary restore-only connection grant, returning the
+# source role to its original single-database isolation. Retain the synthetic DB.
+admin psql -X -v ON_ERROR_STOP=1 -d life_prod -c "REVOKE CONNECT ON DATABASE $restore FROM life_prod_migrator"
+[[ "$(admin psql -XAtq -v ON_ERROR_STOP=1 -d life_prod -c "$restore_acl AND NOT has_database_privilege('life_prod_migrator','$restore','CONNECT')")" = t ]]
+restore_grant_pending=0
+echo 'Synthetic same-cluster independent DB restore: eight tables, application catalog and ACL PASS'
+
 capacity 900 8 3
 echo 'PRODUCTION_SHAPE_SMOKE_PASS (not full acceptance; no release artifact)'
