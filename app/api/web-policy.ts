@@ -2,7 +2,7 @@ import type { FastifyRequest } from "fastify";
 import { timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 
-export type ProxyProfile = { origin: string; peer: "127.0.0.1"; proof: string };
+export type ProxyProfile = { origin: string; peer: string; proof: string };
 const verified = new WeakMap<FastifyRequest, string>();
 export const sessionCookie = (secure: boolean) =>
   secure ? "__Host-life" : "life_local";
@@ -10,6 +10,7 @@ export function verifiedProxy(req: FastifyRequest) {
   return verified.get(req);
 }
 export function validWebRequest(req: FastifyRequest, profile?: ProxyProfile) {
+  if (!req.raw.url?.startsWith("/") || req.raw.url.startsWith("//")) return false;
   const h = req.headers;
   const origin = profile?.origin ?? "http://" + h.host;
   const mutating = !["GET", "HEAD"].includes(req.method);
@@ -25,6 +26,7 @@ export function validWebRequest(req: FastifyRequest, profile?: ProxyProfile) {
         "x-life-proxy",
         "x-session-id",
         "x-csrf-token",
+        "idempotency-key",
       ].includes(key) ||
       key.startsWith("x-forwarded-")
     ) {
@@ -55,9 +57,12 @@ export function validWebRequest(req: FastifyRequest, profile?: ProxyProfile) {
     !timingSafeEqual(Buffer.from(profile.proof), Buffer.from(proof))
   )
     return false;
-  verified.set(
-    req,
-    isIP(client) === 6 ? new URL("http://[" + client + "]").hostname : client,
-  );
+  const canonical = isIP(client) === 6
+    ? new URL("http://[" + client + "]").hostname.slice(1, -1) : client;
+  const mapped = /^::ffff:([a-f0-9]{1,4}):([a-f0-9]{1,4})$/.exec(canonical);
+  if (mapped) {
+    const a = Number.parseInt(mapped[1], 16), b = Number.parseInt(mapped[2], 16);
+    verified.set(req, [a >> 8, a & 255, b >> 8, b & 255].join("."));
+  } else verified.set(req, canonical);
   return true;
 }

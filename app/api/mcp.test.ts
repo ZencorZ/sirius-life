@@ -13,7 +13,7 @@ import { start } from "./start";
 import { launch, client } from "./oauth";
 import { scopes } from "./task-service";
 import { localDay } from "@life/contracts";
-const callback = "http://localhost:55823/callback";
+const callback = "http://localhost:55923/callback";
 const fixtureDb = process.argv.includes("--embedded")
   ? undefined
   : await fixture();
@@ -22,7 +22,7 @@ const open = () => fixtureDb?.open() ?? embedded(path);
 const codes = await invites(open(), ["bravo", "alpha"]);
 const db = open();
 const { app, url } = await start(0, db);
-const { issuer, resource, close } = await launch(db, app, 55822, 55823);
+const { issuer, resource, close } = await launch(db, app, 55922, 55923);
 const browser = await chromium.launch({ channel: "msedge" });
 const receiver = createServer((req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -30,7 +30,7 @@ const receiver = createServer((req, res) => {
   res.end("OAuth callback");
 });
 await new Promise<void>((resolve, reject) =>
-  receiver.once("error", reject).listen(55823, "127.0.0.1", resolve),
+  receiver.once("error", reject).listen(55923, "127.0.0.1", resolve),
 );
 const clients: Client[] = [];
 const key = () => crypto.randomUUID();
@@ -122,7 +122,10 @@ try {
     );
     const call = async (name: string, args: Record<string, unknown>) => {
       const r = await sdk.callTool({
-        name: /^(journal|inbox)_/.test(name) ? name : "tasks_" + name,
+        name:
+          name === "search" || /^(journal|inbox)_/.test(name)
+            ? name
+            : "tasks_" + name,
         arguments: args,
       });
       assert.ok(!JSON.stringify(r).includes(token));
@@ -150,7 +153,7 @@ try {
   );
   await assert.rejects(login(scopes[0]), /verifier rejected/);
   const { sdk, call, headers } = await login(scopes.join(" "));
-  assert.equal((await sdk.listTools()).tools.length, 8);
+  assert.equal((await sdk.listTools()).tools.length, 9);
   const input = {
     key: key(),
     title: "MCP sample",
@@ -201,7 +204,7 @@ try {
     }, id);
   }
   const read = await login(scopes.join(" "), p.context(), true);
-  assert.equal((await read.sdk.listTools()).tools.length, 2);
+  assert.equal((await read.sdk.listTools()).tools.length, 3);
   await forbidden(read.call, "create", { ...input, key: key() });
   const write = await login(scopes[1]);
   assert.equal((await write.sdk.listTools()).tools.length, 5);
@@ -268,8 +271,8 @@ try {
     jw = await login("journal:write"),
     j = await login(js),
     jb = await login(js, other);
-  assert.equal((await j.sdk.listTools()).tools.length, 6);
-  assert.equal((await jr.sdk.listTools()).tools.length, 2);
+  assert.equal((await j.sdk.listTools()).tools.length, 7);
+  assert.equal((await jr.sdk.listTools()).tools.length, 3);
   assert.equal((await jw.sdk.listTools()).tools.length, 3);
   const note = {
     day: input.day,
@@ -383,6 +386,33 @@ try {
     receipt,
   );
   await forbidden(foreign.call, "inbox_get", { id: receipt.id });
+  const lookup = { section: "inbox", query: "SYNTHETIC inbox" };
+  assert.equal(
+    (await inbox.call("search", lookup)).structuredContent?.items instanceof
+      Array,
+    true,
+  );
+  assert.ok(
+    JSON.stringify(
+      (await inbox.call("search", lookup)).structuredContent,
+    ).includes(receipt.id as string),
+  );
+  assert.deepEqual(
+    (await foreign.call("search", lookup)).structuredContent?.items,
+    [],
+  );
+  await forbidden(call, "search", lookup);
+  await forbidden(inbox.call, "search", { ...lookup, section: "journal" });
+  await forbidden(inbox.call, "search", { ...lookup, section: "tasks" });
+  await forbidden(write.call, "search", { ...lookup, section: "tasks" });
+  assert.ok(
+    (await jr.call("search", { section: "journal", query: "test" }))
+      .structuredContent,
+  );
+  assert.ok(
+    (await read.call("search", { section: "tasks", query: "test" }))
+      .structuredContent,
+  );
   const routing = { ...receipt, key: key(), day: input.day };
   for (const tool of ["inbox_route_task", "inbox_route_journal"])
     await forbidden(inbox.call, tool, routing);
@@ -477,11 +507,17 @@ try {
   assert.equal((await fetch(resource, { headers: full.headers })).status, 401);
   assert.equal(await approve(p, pending), 409);
   assert.equal((await fetch(resource, { headers: j.headers })).status, 401);
+  assert.equal((await fetch(resource, { headers: inbox.headers })).status, 401);
   await db.query("update mcp_grants set expires=now()");
+  assert.equal(
+    (await fetch(resource, { headers: foreign.headers })).status,
+    401,
+  );
   assert.equal((await fetch(resource, { headers: b.headers })).status, 401);
   const log = JSON.stringify((await db.query("select * from mcp_audit")).rows);
   assert.ok(
     log.includes("approve") &&
+      !log.includes(lookup.query) &&
       !log.includes(capture.text) &&
       !log.includes("Inbox draft") &&
       !log.includes(note.text) &&
