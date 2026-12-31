@@ -1,0 +1,90 @@
+name: Synthetic native backup recovery (no release)
+
+on:
+  push:
+    branches: [feature/backup-native]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.repository == 'ZencorZ/sirius-life' && github.event_name == 'push' && github.ref == 'refs/heads/feature/backup-native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      REVIEWED_BACKUP: 76fe33e121e94d516923fc6934e4ce1cfc441a37
+      REVIEWED_BACKUP_TREE: d22630494ec4116b26fe71e63d543188c5d88e70
+      AGE_PACKAGE_VERSION: 1.1.1-1ubuntu0.24.04.3
+    steps:
+      - name: Fetch exact reviewed synthetic source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = ZencorZ/sirius-life
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/feature/backup-native
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          src="$RUNNER_TEMP/life-backup-source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test ! -e "$src"
+          git clone --no-tags --single-branch --branch feature/backup-native https://github.com/ZencorZ/sirius-life.git "$src"
+          git -C "$src" checkout --detach "$GITHUB_SHA"
+          test "$(git -C "$src" rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C "$src" rev-parse "$REVIEWED_BACKUP^{tree}")" = "$REVIEWED_BACKUP_TREE"
+          git -C "$src" merge-base --is-ancestor "$REVIEWED_BACKUP" "$GITHUB_SHA"
+          status=$(GIT_OPTIONAL_LOCKS=0 git -C "$src" status --porcelain)
+          test -z "$status"
+          git -C "$src" diff --name-only "$REVIEWED_BACKUP" "$GITHUB_SHA" | while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/backup-native.yml|app/deploy/backup-ci/verify.sh|app/deploy/backup-ci/native-probe.py|app/deploy/backup-ci/README.md) ;;
+              *) echo 'Unexpected native backup CI delta' >&2; exit 1 ;;
+            esac
+          done
+          printf 'CI_SOURCE=%s\n' "$src" >> "$GITHUB_ENV"
+
+      - name: Verify and extract pinned signed Ubuntu age package
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(dpkg --print-architecture)" = amd64
+          test "$(. /etc/os-release; printf '%s:%s' "$ID" "$VERSION_ID")" = ubuntu:24.04
+          d="$RUNNER_TEMP/life-backup-age-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 0755 "$d"
+          cd "$d"
+          # apt validates signed Ubuntu index/Release signatures. No insecure or
+          # unauthenticated package action; exact version plus authenticated index SHA.
+          test -r /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          mkdir lists
+          cat > sources.list <<'LIST'
+          deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble universe
+          deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates universe
+          deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu noble-security universe
+          LIST
+          apt_options=(-o "Dir::Etc::sourcelist=$d/sources.list" -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$d/lists" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false -o Acquire::Check-Valid-Until=true -o APT::Get::AllowUnauthenticated=false)
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          apt-cache "${apt_options[@]}" show "age=$AGE_PACKAGE_VERSION" > metadata
+          sha=$(awk '/^SHA256:/ {print $2}' metadata | sort -u)
+          [[ "$sha" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$(awk '/^Architecture:/ {print $2}' metadata | sort -u)" == amd64 ]]
+          [[ "$(awk '/^Version:/ {print $2}' metadata | sort -u)" == "$AGE_PACKAGE_VERSION" ]]
+          apt-get "${apt_options[@]}" download "age=$AGE_PACKAGE_VERSION"
+          shopt -s nullglob
+          packages=(age_*_amd64.deb)
+          [[ "${#packages[@]}" == 1 ]]
+          printf '%s  %s\n' "$sha" "${packages[0]}" | sha256sum -c -
+          [[ "$(dpkg-deb -f "${packages[0]}" Package)" == age ]]
+          [[ "$(dpkg-deb -f "${packages[0]}" Version)" == "$AGE_PACKAGE_VERSION" ]]
+          [[ "$(dpkg-deb -f "${packages[0]}" Architecture)" == amd64 ]]
+          dpkg-deb -x "${packages[0]}" "$d/extracted"
+          test -x "$d/extracted/usr/bin/age"
+          test -x "$d/extracted/usr/bin/age-keygen"
+          printf 'AGE_BIN=%s\n' "$d/extracted/usr/bin" >> "$GITHUB_ENV"
+
+      - name: Run actual synthetic backup and independent native restores
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF,GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,RUNNER_TEMP,CI_SOURCE,REVIEWED_BACKUP,REVIEWED_BACKUP_TREE \
+            env "PATH=$AGE_BIN:/usr/sbin:/usr/bin:/sbin:/bin" timeout -k 30 1800 bash "$CI_SOURCE/app/deploy/backup-ci/verify.sh"
