@@ -40,11 +40,16 @@ python3 deploy/production-ci/networks.py "$LIFE_PROD_SECRET_DIR/routes.json" "$L
 rm "$LIFE_PROD_SECRET_DIR/routes.json" "$LIFE_PROD_SECRET_DIR/networks.json"
 ingress_created=0 client_created=0 builder_created=0 caddy_created=0 browser_created=0 regression_created=0 composition_created=0
 restore_grant_pending=0
+restart_control=""
 cleanup() {
   local error=$?
   trap - EXIT INT TERM
   (( regression_created == 0 )) || docker rm -f "$regression" >/dev/null 2>&1 || error=1
   (( browser_created == 0 )) || docker rm -f "$browser" >/dev/null 2>&1 || error=1
+  if [[ -n "$restart_control" ]]; then
+    rm -f -- "$restart_control"/{stopped,started,.stopped.tmp,.started.tmp} || error=1
+    rmdir -- "$restart_control" || error=1
+  fi
   (( caddy_created == 0 )) || docker rm -f "$caddy" >/dev/null 2>&1 || error=1
   # A failed restore still revokes its temporary connection grant before DB stop.
   if (( restore_grant_pending )); then
@@ -289,16 +294,33 @@ for suffix in a b; do
   rm "$f"
 done
 settle
+# Fresh synthetic handshake directory contains only two fixed marker files.
+# Mount that directory read-only to browser; nothing from its parent is mounted.
+control_dir="$LIFE_PROD_SECRET_DIR/restart-control"
+mkdir -m 0755 "$control_dir"
+restart_control="$control_dir"
+[[ "$(stat -c %u:%a "$restart_control")" = '0:755' && ! -L "$restart_control" ]]
+publish_restart_marker() {
+  local name="$1" value="$2" tmp
+  case "$name:$value" in stopped:STOPPED|started:STARTED) ;; *) return 1;; esac
+  tmp="$restart_control/.$name.tmp"
+  (set -C; printf '%s\n' "$value" > "$tmp")
+  chmod 0444 "$tmp"
+  # Atomic no-clobber publication in the private CI-only directory.
+  ln -T -- "$tmp" "$restart_control/$name"
+  rm -- "$tmp"
+}
 browser_created=1
 docker run --name "$browser" --network "$client_net" --ip 172.29.43.10 --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --group-add 1000 --pids-limit 150 --memory 768m --memory-swap 768m --cpus .75 --shm-size 128m --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m -e HOME=/tmp \
  --mount "type=bind,src=$CI_SOURCE/app/deploy/production-ci/browser.mjs,dst=/life/deploy/production-browser-ci.mjs,readonly" \
  --mount "type=bind,src=$LIFE_PROD_SECRET_DIR/certificate,dst=/run/life-caddy/certificate,readonly" \
+ --mount "type=bind,src=$restart_control,dst=/run/life-restart-control,readonly" \
  --entrypoint node -i "sirius-life-browser:$LIFE_REVISION" deploy/production-browser-ci.mjs < "$input" > "$status" 2>&1 &
 runner=$!
 browser_diagnostics() {
   # Only bounded status/byte counts, presence/exact-policy flags, known TLS codes,
   # and fixed stage labels; never raw headers, body, tokens or exception messages.
-  grep -E '^QA probe [a-z0-9-]+ status=[0-9]{1,3} bytes=[0-9]+ hsts=[01] cache=(no-store|public-max-age-0|missing|other) csp=[01] cookie=[01] proof=[01] cors=[01]$|^QA tls error [a-z0-9-]+ code=[A-Z0-9_]+$|^QA failed at [a-zA-Z0-9 _-]+$|^PROD_TLS_PROBES_PASS$' "$status" >&2 || :
+  grep -E '^QA probe [a-z0-9-]+ status=[0-9]{1,3} bytes=[0-9]+ hsts=[01] cache=(no-store|public-max-age-0|missing|other) csp=[01] cookie=[01] proof=[01] cors=[01]$|^QA tls error [a-z0-9-]+ code=[A-Z0-9_]+$|^QA failed at [a-zA-Z0-9 _-]+$|^PROD_TLS_PROBES_PASS$|^PROD_RESTART_READY$|^PROD_RESTART_DOWN status=(502|503|504)$|^PROD_RESTART_UP status=200$' "$status" >&2 || :
 }
 browser_failure() {
   browser_diagnostics
@@ -315,17 +337,39 @@ id=$(dc ps -q web)
 dc stop -t 15 web
 [[ "$(docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' "$id")" = '0 false' ]]
 docker logs --tail 1 "$id" 2>&1 | grep -qx Stopped
+[[ "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$id")" = 'exited 0 false' ]]
+publish_restart_marker stopped STOPPED
+# Hold the actual stopped state until the authenticated browser confirms a
+# gateway outage; no timing race with an assumed two-second sample window.
+limit=$((SECONDS+35))
+until grep -Eq '^PROD_RESTART_DOWN status=(502|503|504)$' "$status"; do
+  capacity 900 8 3 && kill -0 "$runner" 2>/dev/null && (( SECONDS < limit )) || { echo 'Production browser did not observe gateway outage'; browser_failure; exit 1; }
+  sleep 1
+done
+[[ "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$id")" = 'exited 0 false' ]]
+if grep -qx 'PROD_RESTART_UP status=200' "$status"; then echo 'Unexpected recovery before web start'; browser_failure; exit 1; fi
 sleep 2
+if grep -qx 'PROD_RESTART_UP status=200' "$status"; then echo 'Unexpected recovery before web start'; browser_failure; exit 1; fi
 dc start web
+[[ "$(dc ps -q web)" = "$id" ]]
+[[ "$(docker inspect -f '{{.State.Running}} {{.State.OOMKilled}}' "$id")" = 'true false' ]]
+publish_restart_marker started STARTED
 limit=$((SECONDS+90))
-while kill -0 "$runner" 2>/dev/null; do capacity 900 8 3 && (( SECONDS < limit )) || exit 1; sleep 1; done
+while kill -0 "$runner" 2>/dev/null; do
+  capacity 900 8 3 && (( SECONDS < limit )) || { echo 'Production browser recovery exceeded bounds'; browser_failure; exit 1; }
+  sleep 1
+done
 if ! wait "$runner"; then
   browser_failure
   exit 1
 fi
 browser_diagnostics
 grep -qx PROD_TLS_PROBES_PASS "$status"
+grep -Eq '^PROD_RESTART_DOWN status=(502|503|504)$' "$status"
+grep -qx 'PROD_RESTART_UP status=200' "$status"
 grep -qx PRODUCTION_BROWSER_PASS "$status"
+[[ "$(dc ps -q web)" = "$id" ]]
+[[ "$(docker inspect -f '{{.State.Running}} {{.State.OOMKilled}}' "$id")" = 'true false' ]]
 docker logs "$caddy" > "$LIFE_PROD_SECRET_DIR/caddy.log" 2>&1
 docker logs "$(dc ps -q web)" > "$LIFE_PROD_SECRET_DIR/web.log" 2>&1
 docker logs "$(dc ps -q edge)" > "$LIFE_PROD_SECRET_DIR/edge.log" 2>&1

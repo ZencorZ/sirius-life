@@ -110,10 +110,16 @@ try {
     if(options.sid)headers["x-session-id"]=options.sid;
     if(body!==undefined){
       headers["content-type"]="application/json";
-      if(options.csrf!==false)headers["x-csrf-token"]=(await(await fetch("/api/auth/csrf")).json()).token;
+      if(options.csrf!==false){
+       const csrf=await fetch("/api/auth/csrf",{cache:"no-store",signal:AbortSignal.timeout(6000)});
+       if(csrf.status!==200)throw Error("CSRF endpoint unavailable");
+       const token=(await csrf.json()).token;
+       if(typeof token!=="string"||!token)throw Error("CSRF token unavailable");
+       headers["x-csrf-token"]=token;
+      }
       if(options.key)headers["idempotency-key"]=options.key;
     }
-    const r=await fetch(path,{method:body===undefined?"GET":"POST",headers,body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(6000)});
+    const r=await fetch(path,{method:body===undefined?"GET":"POST",headers,body:body===undefined?undefined:JSON.stringify(body),cache:"no-store",signal:AbortSignal.timeout(6000)});
     return {status:r.status,body:r.ok && r.status!==204 && r.headers.get("content-type")?.includes("json")?await r.json():null};
    },{path,body,options});
   }
@@ -155,8 +161,9 @@ try {
  const task={action:"create",title:"Synthetic production QA",day:"2026-01-02",show_on_calendar:true};
  const key=randomUUID();
  assert.equal((await a.call("/api/tasks",task,{key,csrf:false})).status,403);
- assert.equal((await a.call("/api/tasks",task,{key})).status,200);
+ const created=await a.call("/api/tasks",task,{key});assert.equal(created.status,200);
  const tasks=(await a.call("/api/tasks")).body;assert.equal(tasks.length,1);
+ assert.deepEqual(created.body,{id:tasks[0].id,version:tasks[0].version});
  assert.deepEqual((await b.call("/api/tasks")).body,[]);
  assert.equal((await b.call("/api/tasks",{action:"delete",id:tasks[0].id,version:tasks[0].version},{key:randomUUID()})).status,404);
  const journal={action:"create",day:"2026-01-02",text:"Synthetic QA diary",key:randomUUID(),mark:{mood:4,moodVersion:0}};
@@ -174,19 +181,71 @@ try {
  assert.equal((await b.call("/api/auth/logout-all",{})).status,204);
  await b.page.context().addCookies([b.cookie]);
  assert.equal((await b.call("/api/tasks")).status,401);
- step="native restart and replay";
- console.log("PROD_RESTART_READY");
- let down=false,up=false;
- for(let i=0;i<180;i++){
-  const r=await a.call("/api/tasks",task,{key}).catch(()=>null);
-  if(!r || [502,503,504].includes(r.status))down=true;
-  else{assert.equal(r.status,200);if(down){up=true;break;}}
-  await delay(200);
+ // The host will not start the stopped web container until the browser has
+ // observed a real expected gateway error. Reads only during the outage; never
+ // count an unexplained exception or timeout, an invalid payload or 4xx as down.
+ const unavailable=new Set([502,503,504]);
+ function sameTasks(r) {
+  assert.equal(r.status,200);
+  assert.deepEqual(r.body,tasks);
  }
- assert(down&&up);
- assert.equal((await a.call("/api/tasks")).body.length,1);
- assert.equal((await a.call("/api/journal")).body.entries.length,1);
- assert.equal((await a.call("/api/inbox")).body.length,1);
+ async function awaitRead(phase,deadline) {
+  const until=performance.now()+deadline;
+  while(performance.now()<until){
+   const r=await a.call("/api/tasks");
+   if(performance.now()>=until)break;
+   if(unavailable.has(r.status)){
+    if(phase==="down"){
+     console.log("PROD_RESTART_DOWN status="+r.status);
+     return;
+    }
+   }else{
+    sameTasks(r);
+    if(phase==="up"){
+     console.log("PROD_RESTART_UP status=200");
+     return;
+    }
+   }
+   await delay(200);
+  }
+  throw Error("bounded restart observation expired");
+ }
+ const control="/run/life-restart-control/";
+ function marker(name) {
+  try {return readFileSync(control+name,"utf8");}
+  catch(error){if(error?.code==="ENOENT")return null;throw error;}
+ }
+ async function awaitMarker(name,value,deadline) {
+  const until=performance.now()+deadline;
+  while(performance.now()<until){
+   const current=marker(name);
+   if(current!==null){assert.equal(current,value+"\n");return;}
+   await delay(100);
+  }
+  throw Error("bounded host restart marker expired");
+ }
+ step="restart waiting for verified stop";
+ assert.equal(marker("stopped"),null);assert.equal(marker("started"),null);
+ console.log("PROD_RESTART_READY");
+ await awaitMarker("stopped","STOPPED",30000);
+ assert.equal(marker("started"),null);
+ step="restart outage observation";
+ await awaitRead("down",30000);
+ step="restart waiting for verified start";
+ await awaitMarker("started","STARTED",30000);
+ assert.equal(marker("stopped"),"STOPPED\n");
+ step="restart authenticated recovery";
+ await awaitRead("up",60000);
+ step="restart task receipt replay";
+ const replay=await a.call("/api/tasks",task,{key});
+ assert.equal(replay.status,200);assert.deepEqual(replay.body,created.body);
+ sameTasks(await a.call("/api/tasks"));
+ step="restart journal inbox persisted data";
+ const restoredDiary=await a.call("/api/journal");
+ assert.equal(restoredDiary.status,200);assert.deepEqual(restoredDiary.body,diary);
+ const restoredInbox=await a.call("/api/inbox");
+ assert.equal(restoredInbox.status,200);
+ assert.equal(restoredInbox.body.length,1);assert.equal(restoredInbox.body[0].id,added.body.id);
  console.log("PRODUCTION_BROWSER_PASS");
 } catch {
  console.error("QA failed at "+step);
