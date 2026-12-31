@@ -20,3 +20,5 @@ d9a29517e23e013c402006388e8e353eb732621a app/deploy/production-edge-acceptance/e
 REVIEWED_HELPERS
 [ "$(git rev-parse HEAD:app/deploy/production-ci/restore-toc.py)" = "91ca5fa4d34e875208e3704d856b7bb7d4c7682d" ] || { echo "Reviewed shared restore TOC helper changed" >&2; exit 1; }
 echo "Exact 13 independently reviewed acceptance helper blobs and shared restore TOC verified"
+[ "$(git rev-parse HEAD:app/deploy/production-ci/Caddyfile)" = "be4ffaa305a8b66b6bddb0c23091849b2a942d20" ] || { echo "Reviewed production-shape browser Caddy site changed" >&2; exit 1; }
+[ "$(git rev-parse HEAD:app/deploy/production-ci/Caddyfile.wire)" = "1ceb2d82fa75093a72aaa41c86d77971f024ca49" ] || { echo "Reviewed disposable raw-wire Caddy config changed" >&2; exit 1; }

@@ -34,16 +34,21 @@ run_edge_wire() {
   echo 'Actual production edge loopback wire/limits gate PASS (no external network)'
 }
 check_caddy_isolation() {
-  docker inspect "$caddy" > "$LIFE_PROD_SECRET_DIR/caddy-inspect.json"
+  local name="$1" mode="$2" expected_config="$3" image_id expected_edge
+  image_id=$(docker image inspect -f '{{.Id}}' "$caddy_image")
+  expected_edge=$(docker inspect -f '{{.Id}}' "$(dc ps -q edge)")
+  docker inspect "$name" > "$LIFE_PROD_SECRET_DIR/caddy-inspect.json"
   docker network inspect "$client_net" "$ingress" > "$LIFE_PROD_SECRET_DIR/caddy-networks.json"
-  python3 - "$LIFE_PROD_SECRET_DIR/caddy-inspect.json" "$LIFE_PROD_SECRET_DIR/caddy-networks.json" "$client_net" "$ingress" "$caddy_image" <<'PY'
+  python3 - "$LIFE_PROD_SECRET_DIR/caddy-inspect.json" "$LIFE_PROD_SECRET_DIR/caddy-networks.json" "$client_net" "$ingress" "$caddy_image" "$image_id" "$mode" "$expected_config" "$expected_edge" <<'PY'
 import json,sys
 c,=json.load(open(sys.argv[1])); nets=json.load(open(sys.argv[2]))
-client,ingress,image=sys.argv[3:]
+client,ingress,image,image_id,mode,expected_config,expected_edge=sys.argv[3:]
+assert mode in ("browser","wire")
 h=c["HostConfig"]; cfg=c["Config"]; state=c["State"]; n=c["NetworkSettings"]["Networks"]
-assert cfg["Image"]==image
+assert cfg["Image"]==image and c["Image"]==image_id
 assert set(n)=={client,ingress}
-assert n[client]["IPAddress"]=="172.29.43.2" and n[client]["GlobalIPv6Address"]=="fd42:43::2"
+assert n[client]["IPAddress"]=="172.29.43.2" and n[client]["GlobalIPv6Address"]==("fd42:43::2" if mode=="wire" else "")
+assert "life.example.test" in n[client]["Aliases"]
 assert n[ingress]["IPAddress"]=="172.29.42.3"
 assert h["ReadonlyRootfs"] and not h["Privileged"] and not h.get("PortBindings")
 assert cfg["User"]=="1000:1000" and "ALL" in h["CapDrop"] and "no-new-privileges" in str(h["SecurityOpt"])
@@ -52,14 +57,15 @@ assert state["Running"] and not state["OOMKilled"]
 binds={m["Destination"] for m in c["Mounts"] if m["Type"]=="bind"}
 assert binds=={"/etc/caddy/Caddyfile","/run/life-caddy/certificate","/run/life-caddy/tls_key"}
 assert all(not m["RW"] for m in c["Mounts"] if m["Type"]=="bind")
+assert next(m["Source"] for m in c["Mounts"] if m["Destination"]=="/etc/caddy/Caddyfile")==expected_config
 assert len(nets)==2
 by_name={net["Name"]:net for net in nets}
-assert by_name[client]["Internal"] and by_name[client]["EnableIPv6"] and by_name[ingress]["Internal"]
-assert {x["Subnet"] for x in by_name[client]["IPAM"]["Config"]}=={"172.29.43.0/24","fd42:43::/64"}
-# Before browser starts the client network contains only this Caddy.
+assert by_name[client]["Internal"] and by_name[client]["EnableIPv6"]==(mode=="wire") and by_name[ingress]["Internal"]
+assert {x["Subnet"] for x in by_name[client]["IPAM"]["Config"]}==({"172.29.43.0/24","fd42:43::/64"} if mode=="wire" else {"172.29.43.0/24"})
+# Before either client phase starts the fresh client network contains only this Caddy.
 assert set(by_name[client]["Containers"])=={c["Id"]}
-assert c["Id"] in by_name[ingress]["Containers"] and len(by_name[ingress]["Containers"])==2
-print("Disposable Caddy dual-stack/private ingress isolation PASS")
+assert set(by_name[ingress]["Containers"])=={c["Id"],expected_edge}
+print("Disposable Caddy "+mode+" private ingress isolation PASS")
 PY
   rm "$LIFE_PROD_SECRET_DIR/caddy-inspect.json" "$LIFE_PROD_SECRET_DIR/caddy-networks.json"
 }
@@ -128,7 +134,7 @@ PY
   (( SECONDS-start < 900 ))
   [[ "$(admin psql -X -v ON_ERROR_STOP=1 -Atq -d life_prod -f - < deploy/production-edge-acceptance/check-buckets.sql)" = t ]]
   echo 'Four distinct real IPv4/IPv6 registration IP buckets exactly one hit each; spoof bucket absent PASS'
-  docker logs "$caddy" > "$wire_dir/caddy.log" 2>&1
+  docker logs "$wire_caddy" > "$wire_dir/caddy.log" 2>&1
   docker logs "$(dc ps -q web)" > "$wire_dir/web.log" 2>&1
   docker logs "$(dc ps -q edge)" > "$wire_dir/edge.log" 2>&1
   python3 deploy/production-edge-acceptance/check-canaries.py "$wire_dir"

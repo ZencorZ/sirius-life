@@ -1,13 +1,5 @@
 {
  admin off
- # Disposable CI listener only. Never copy global settings to a shared proxy.
- servers {
-  timeouts {
-   read_header 10s
-   read_body 15s
-  }
-  max_header_size 16KiB
- }
 }
 life.example.test {
  tls /run/life-caddy/certificate /run/life-caddy/tls_key
