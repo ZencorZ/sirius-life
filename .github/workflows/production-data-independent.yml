@@ -69,12 +69,32 @@ jobs:
           set -euo pipefail
           cd "$CI_SOURCE/app"
           log="$RUNNER_TEMP/life-data-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.log"
+          # Root only reads this checkout. Prevent Git's optional index refresh
+          # from changing its runner ownership under the helper's private umask.
+          index_identity() { stat -c '%u:%a' "$CI_SOURCE/.git/index"; }
+          if ! before=$(index_identity) || [[ "${before%%:*}" != "$(id -u)" ]]; then
+            echo 'Data QA checkout index is not runner-owned' >&2; exit 1
+          fi
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,LIFE_REVISION,RUNNER_TEMP,CI_SOURCE \
-            timeout -k 30 1800 bash deploy/production-data-ci/verify.sh | tee "$log"
+            env GIT_OPTIONAL_LOCKS=0 timeout -k 30 1800 bash deploy/production-data-ci/verify.sh | tee "$log"
           grep -qx 'PRODUCTION_DATA_SYNTHETIC_PASS (local ephemeral encrypted backup, not off-host proof or release)' "$log"
+          if ! after=$(index_identity) || [[ "$after" != "$before" ]]; then
+            echo 'Data QA checkout index ownership or mode changed' >&2; exit 1
+          fi
+          # Capture exit status before inspecting output. A failed observer must
+          # not be misread as an empty resource list or clean worktree.
+          empty_query() {
+            local result
+            if ! result=$("$@" 2>/dev/null); then
+              echo 'Data QA final observation failed' >&2; return 1
+            fi
+            if [[ -n "$result" ]]; then
+              echo 'Data QA final observation was not empty' >&2; return 1
+            fi
+          }
           label="io.sirius-life.data-ci=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          test -z "$(docker ps -aq --filter "label=$label")"
-          test -z "$(docker network ls -q --filter "label=$label")"
-          test -z "$(docker volume ls -q --filter "label=$label")"
-          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          empty_query docker ps -aq --filter "label=$label"
+          empty_query docker network ls -q --filter "label=$label"
+          empty_query docker volume ls -q --filter "label=$label"
+          empty_query git -C "$CI_SOURCE" status --porcelain
           # No production/staging artifact, off-host or deployment action.
