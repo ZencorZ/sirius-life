@@ -6,6 +6,8 @@ import { isIP } from "node:net";
 import { pathToFileURL } from "node:url";
 
 const MAX_BODY = 32768;
+// Bound connect + upstream headers before the existing 15s client socket idle limit.
+const UPSTREAM_HEADER_DEADLINE_MS = 12000;
 const privateHost = (s) => {
   if (typeof s !== "string" || isIP(s) !== 4) return false;
   const [a, b, , d] = s.split(".").map(Number);
@@ -155,14 +157,28 @@ export function buildEdge(config) {
     if (!headers) { reject(403); return; }
     if (active >= 16) { reject(503); return; }
     active++;
-    let out, released = false;
+    let out, upstreamDeadline, released = false, bodyComplete = false;
     const finish = () => {
       if (released) return;
       released = true;
       active--;
       clearTimeout(deadline);
+      clearTimeout(upstreamDeadline);
     };
-    const deadline = setTimeout(() => { out?.destroy(); req.destroy(); res.destroy(); finish(); }, 20000);
+    const failUpstream = (status) => {
+      if (released || res.destroyed || res.writableEnded) return;
+      clearTimeout(upstreamDeadline);
+      // A valid request whose upstream has not produced headers gets a bounded
+      // empty gateway response, not an unexplained incoming TCP reset. Never
+      // turn a truncated already-started response into a successful response.
+      if (res.headersSent) res.destroy(); else reject(status);
+      out?.destroy();
+    };
+    const deadline = setTimeout(() => {
+      if (bodyComplete) failUpstream(504);
+      else { out?.destroy(); req.destroy(); res.destroy(); finish(); }
+    }, 20000);
+    res.once("finish", finish);
     res.once("close", () => { out?.destroy(); finish(); });
     try {
       const chunks = [];
@@ -175,21 +191,29 @@ export function buildEdge(config) {
       if (released || req.aborted) return;
       if (size && ["GET", "HEAD"].includes(req.method)) { reject(400); return; }
       const body = Buffer.concat(chunks, size);
+      bodyComplete = true;
+      // Node's request socket timeout does not reliably bound an unresolved TCP
+      // connect. The absolute header deadline begins before creating the socket.
+      upstreamDeadline = setTimeout(() => failUpstream(504), UPSTREAM_HEADER_DEADLINE_MS);
       out = upstream(config, req.url, req.method, headers, body);
-      out.once("timeout", () => out.destroy());
-      out.once("error", () => {
-        if (res.headersSent) res.destroy(); else reject(502);
-      });
+      out.once("timeout", () => failUpstream(504));
+      out.once("error", () => failUpstream(502));
       out.once("response", (up) => {
+        if (released || res.destroyed || res.writableEnded) { up.destroy(); return; }
+        clearTimeout(upstreamDeadline);
         const response = {};
         for (const [key, value] of Object.entries(up.headers))
           if (responseHeaders.has(key)) response[key] = value;
-        res.writeHead(up.statusCode, response);
         up.once("error", () => res.destroy());
-        up.pipe(res);
+        up.once("aborted", () => res.destroy());
+        try { res.writeHead(up.statusCode, response); up.pipe(res); }
+        catch { up.destroy(); failUpstream(502); }
       });
       out.end(body);
-    } catch { if (!res.destroyed) reject(400); }
+    } catch {
+      if (bodyComplete) failUpstream(502);
+      else if (!res.destroyed && !res.writableEnded) reject(400);
+    }
   });
   edge.maxConnections = 32;
   edge.setTimeout(15000);

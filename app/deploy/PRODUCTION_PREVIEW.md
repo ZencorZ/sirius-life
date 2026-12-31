@@ -115,8 +115,12 @@ headers, absolute URLs and unauthorized paths, normalizes one actual client IP a
 its private proof. Backend verifies exact edge address + proof + Host/Origin/TLS forwarding.
 Reject malformed request framing, header/body excess, long connections and direct HTTP.
 The Life site alone limits private upstream dialing to 3s and response header waiting
-to 18s, ahead of the edge's existing 20s absolute request deadline. Do not change global
-server timeouts, other sites or Finance. Verify bounded failure during a genuinely stopped
+to 18s, ahead of the edge's 20s absolute request deadline. Once a valid request body is
+fully read, the private edge additionally bounds upstream connect/response headers to
+12s before its existing 15s incoming idle limit. If headers have not been sent, it
+returns an empty no-store 504 on timeout or 502 on upstream connection failure; a
+truncated already-started response is aborted, never presented as successful.
+Do not change global server timeouts, other sites or Finance. Verify bounded failure during a genuinely stopped
 Life backend through both CA-validated HTTPS clients and subsequent browser recovery;
 never treat a client timeout itself as proof of gateway failure.
 No credentials, cookies, tokens, proof, request body, sensitive query fields or raw
