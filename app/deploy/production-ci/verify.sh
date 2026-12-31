@@ -1,0 +1,275 @@
+#!/bin/bash
+# Hosted synthetic CI only. No server, real credentials/data, port publication or deploy.
+set -euo pipefail
+umask 077
+[[ "$EUID" = 0 && "${GITHUB_ACTIONS:-}" = true && "${RUNNER_ENVIRONMENT:-}" = github-hosted &&
+  "${GITHUB_REPOSITORY:-}" = ZencorZ/sirius-life &&
+  "${GITHUB_REF:-}" = refs/heads/feature/11-production-preview &&
+  "${LIFE_REVISION:-}" = "${GITHUB_SHA:-}" && "$LIFE_REVISION" =~ ^[a-f0-9]{40}$ ]]
+[[ -z "${DOCKER_HOST:-}" && "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock ]]
+cd "$CI_SOURCE/app"
+export LIFE_PROD_SECRET_DIR="$RUNNER_TEMP/life-production-ci-$GITHUB_SHA"
+export LIFE_DB_SUBNET=172.29.41.0/24 LIFE_DB_BIND=172.29.41.2
+export LIFE_WEB_SUBNET=172.29.40.0/24 LIFE_WEB_BIND=172.29.40.2 LIFE_EDGE_WEB_PEER=172.29.40.3
+export LIFE_EDGE_BIND=172.29.42.2 LIFE_CADDY_PEER=172.29.42.3 LIFE_WEB_ORIGIN=https://life.example.test
+export LIFE_DEPLOYMENT_ID
+LIFE_DEPLOYMENT_ID=$(openssl rand -hex 16)
+client_net=sirius-life-ci-client
+ingress=sirius-life-ingress
+caddy=sirius-life-ci-caddy
+browser=sirius-life-ci-browser
+builder=life-production-ci-bounded
+caddy_image=caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+dc() { docker compose -p sirius-life-production -f deploy/production.compose.yaml --profile production --profile jobs "$@"; }
+admin() { dc exec -T db sh -ec 'export PGPASSWORD="$(cat /run/secrets/admin)" PGUSER=life_prod_admin PGHOST=127.0.0.1; exec "$@"' sh "$@"; }
+owner() { dc exec -T db sh -ec 'export PGPASSWORD="$(cat /run/secrets/migrator)" PGUSER=life_prod_migrator PGHOST=127.0.0.1; exec "$@"' sh "$@"; }
+[[ -z "$(docker ps -aq --filter label=com.docker.compose.project=sirius-life-production)" ]]
+for name in "$client_net" "$ingress"; do
+  if docker network inspect "$name" >/dev/null 2>&1; then echo 'CI network already exists'; exit 1; fi
+done
+for name in "$caddy" "$browser"; do
+  if docker container inspect "$name" >/dev/null 2>&1; then echo 'CI container already exists'; exit 1; fi
+done
+if docker volume inspect sirius-life-production_prod_pgdata >/dev/null 2>&1; then echo 'CI volume already exists'; exit 1; fi
+mkdir -m 0700 "$LIFE_PROD_SECRET_DIR"
+# Fail closed on overlap with actual host routes or any Docker network.
+ip -j route > "$LIFE_PROD_SECRET_DIR/routes.json"
+docker network ls -q | xargs -r docker network inspect > "$LIFE_PROD_SECRET_DIR/networks.json"
+python3 deploy/production-ci/networks.py "$LIFE_PROD_SECRET_DIR/routes.json" "$LIFE_PROD_SECRET_DIR/networks.json"
+rm "$LIFE_PROD_SECRET_DIR/routes.json" "$LIFE_PROD_SECRET_DIR/networks.json"
+ingress_created=0 client_created=0 builder_created=0 caddy_created=0 browser_created=0 composition_created=0
+cleanup() {
+  local error=$?
+  trap - EXIT INT TERM
+  (( browser_created == 0 )) || docker rm -f "$browser" >/dev/null 2>&1 || error=1
+  (( caddy_created == 0 )) || docker rm -f "$caddy" >/dev/null 2>&1 || error=1
+  (( composition_created == 0 )) || dc down --timeout 30 >/dev/null || error=1
+  (( ingress_created == 0 )) || docker network rm "$ingress" >/dev/null || error=1
+  (( client_created == 0 )) || docker network rm "$client_net" >/dev/null || error=1
+  (( builder_created == 0 )) || docker buildx rm "$builder" >/dev/null || error=1
+  # Synthetic secrets stay in the disposable VM. Never publish dumps or raw logs.
+  exit "$error"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+disk=$(docker info -f '{{.DockerRootDir}}')
+capacity() {
+  awk -v min="$1" '/^MemAvailable:/ {ok=$2>=min*1024} END {exit !ok}' /proc/meminfo &&
+    df -Pk "$disk" | awk -v min="$2" 'NR==2 {ok=$4>=min*1048576} END {exit !ok}' &&
+    awk -v max="$3" '$1<max {ok=1} END {exit !ok}' /proc/loadavg
+}
+settle() {
+  for i in {0..60}; do
+    awk '/^MemAvailable:/ {ok=$2>=2560000} END {exit !ok}' /proc/meminfo
+    df -Pk "$disk" | awk 'NR==2 {ok=$4>=15728640} END {exit !ok}'
+    if capacity 2500 15 1.2; then return; fi
+    (( i < 60 )) || return 1
+    sleep 5
+  done
+}
+guarded() {
+  "$@" & local pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if ! capacity 900 8 3; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; echo 'CI emergency capacity stop'; return 1; fi
+    sleep 2
+  done
+  wait "$pid"
+  capacity 900 8 3
+}
+settle
+docker buildx create --driver docker-container --name "$builder" --driver-opt memory=1280m,memory-swap=1280m,cpu-period=100000,cpu-quota=75000,restart-policy=no
+builder_created=1
+docker buildx inspect --bootstrap "$builder" >/dev/null
+[[ "$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}' buildx_buildkit_life-production-ci-bounded0)" = '1342177280 1342177280 75000 100000' ]]
+for target in production production-edge browser; do
+  guarded docker buildx build --builder "$builder" --platform linux/amd64 --pull --load -f deploy/Dockerfile --target "$target" -t "sirius-life-$target:$LIFE_REVISION" .
+  [[ "$(docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Config.User}}' "sirius-life-$target:$LIFE_REVISION")" = 'linux/amd64 node' ]]
+done
+docker buildx rm "$builder" >/dev/null
+builder_created=0
+# Local regression suites run inside the exact built Node image with no external network.
+# Dockerfile excludes unit-test TS; the exact checkout is mounted read-only for tests.
+# Legacy embedded MCP browser suite requires msedge and web/dist; not portable here.
+# It remains an explicit open gate; actual production browser tests deny public MCP.
+settle
+guarded docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --pids-limit 150 --memory 1024m --memory-swap 1024m --cpus .75 --tmpfs /tmp:rw,mode=1777,size=256m --tmpfs /life/.tools:rw,mode=1777,size=512m -e HOME=/tmp \
+ --mount "type=bind,src=$CI_SOURCE/app/api,dst=/life/api,readonly" \
+ --mount "type=bind,src=$CI_SOURCE/app/.dockerignore,dst=/life/.dockerignore,readonly" \
+ --mount "type=bind,src=$CI_SOURCE/app/deploy/Dockerfile,dst=/life/deploy/Dockerfile,readonly" \
+ --mount "type=bind,src=$CI_SOURCE/app/deploy/production-edge.test.mjs,dst=/life/deploy/production-edge.test.mjs,readonly" \
+ --mount "type=bind,src=$CI_SOURCE/app/deploy/production-edge.mjs,dst=/life/deploy/production-edge.mjs,readonly" \
+ --entrypoint sh "sirius-life-browser:$LIFE_REVISION" -ec 'npm test && npm run test:runtime && npm run test:security && npm run test:journal && npm run test:inbox && node --test deploy/production-edge.test.mjs'
+# Ephemeral, separate synthetic credential material. No values emitted.
+for role in admin migrator app issuer; do
+  openssl rand -hex 32 > "$LIFE_PROD_SECRET_DIR/$role"
+  chown root:999 "$LIFE_PROD_SECRET_DIR/$role"; chmod 0440 "$LIFE_PROD_SECRET_DIR/$role"
+done
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' > "$LIFE_PROD_SECRET_DIR/proof"
+python3 - <<'PY' > "$LIFE_PROD_SECRET_DIR/release"
+import json,os
+e=os.environ
+print(json.dumps(dict(authorization="production-preview-v1",revision=e["LIFE_REVISION"],origin=e["LIFE_WEB_ORIGIN"],webBind=e["LIFE_WEB_BIND"],proxyPeer=e["LIFE_EDGE_WEB_PEER"],databaseHost=e["LIFE_DB_BIND"],database="life_prod",deploymentId=e["LIFE_DEPLOYMENT_ID"])))
+PY
+chown root:999 "$LIFE_PROD_SECRET_DIR/"{release,proof}; chmod 0440 "$LIFE_PROD_SECRET_DIR/"{release,proof}
+mkdir -m 0700 "$LIFE_PROD_SECRET_DIR/delivery"; chown 1000:1000 "$LIFE_PROD_SECRET_DIR/delivery"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=life.example.test -addext subjectAltName=DNS:life.example.test -keyout "$LIFE_PROD_SECRET_DIR/tls_key" -out "$LIFE_PROD_SECRET_DIR/certificate" >/dev/null 2>&1
+chown root:1000 "$LIFE_PROD_SECRET_DIR/"{tls_key,certificate}; chmod 0440 "$LIFE_PROD_SECRET_DIR/"{tls_key,certificate}
+docker network create --internal --subnet 172.29.42.0/24 "$ingress" >/dev/null
+ingress_created=1
+docker network create --internal --subnet 172.29.43.0/24 "$client_net" >/dev/null
+client_created=1
+dc config -q
+dc config --format json | python3 deploy/production-ci/compose-check.py
+settle
+composition_created=1
+echo "Starting synthetic database"
+guarded dc up -d --wait --wait-timeout 120 db
+guarded dc run --rm --no-deps -T migrate
+owner psql -X -v ON_ERROR_STOP=1 -d life_prod < deploy/production-grants.sql
+guarded dc run --rm --no-deps -T migrate
+guarded dc run --rm --no-deps -T check
+expect_fail() {
+  local name=$1; shift
+  if dc run --rm --no-deps -T "$@" > "$LIFE_PROD_SECRET_DIR/negative.log" 2>&1; then
+    echo "Unexpected acceptance: $name" >&2; return 1
+  fi
+  grep -qx 'Local server failed. Check configuration, database, build and migrations.' "$LIFE_PROD_SECRET_DIR/negative.log"
+  echo "Rejected $name"
+}
+expect_fail invalid-role -e LIFE_PG_USER=life_prod_migrator check
+expect_fail invalid-mode -e LIFE_MODE=server check
+expect_fail invalid-release -e LIFE_RELEASE_FILE=/nonexistent check
+expect_fail invalid-peer -e LIFE_TRUSTED_PROXY=172.29.40.4 check
+expect_fail invalid-revision -e LIFE_REVISION=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa check
+expect_fail invalid-database -e LIFE_PG_DATABASE=postgres check
+chmod 0640 "$LIFE_PROD_SECRET_DIR/release"
+expect_fail writable-release check
+chmod 0440 "$LIFE_PROD_SECRET_DIR/release"
+# The actual database marker must fail even with a matching altered admission.
+cp -p "$LIFE_PROD_SECRET_DIR/release" "$LIFE_PROD_SECRET_DIR/original-release"
+other=$(openssl rand -hex 16)
+python3 - "$LIFE_PROD_SECRET_DIR/release" "$other" <<'PY'
+import json,sys
+p=sys.argv[1]
+v=json.load(open(p))
+v["deploymentId"]=sys.argv[2]
+with open(p,"w") as w: json.dump(v,w)
+PY
+expect_fail database-marker -e LIFE_DEPLOYMENT_ID="$other" check
+mv "$LIFE_PROD_SECRET_DIR/original-release" "$LIFE_PROD_SECRET_DIR/release"
+guarded dc run --rm --no-deps -T check
+[[ "$(admin psql -XAtq -d life_prod -f - <<'SQL'
+SELECT NOT has_database_privilege('life_prod_app','postgres','CONNECT')
+ AND NOT has_database_privilege('life_prod_issuer','template1','CONNECT')
+ AND NOT has_schema_privilege('life_prod_app','public','CREATE')
+ AND NOT has_schema_privilege('life_prod_issuer','public','CREATE')
+ AND NOT has_table_privilege('life_prod_issuer','tasks','SELECT')
+ AND NOT has_table_privilege('life_prod_issuer','journal_entries','SELECT')
+ AND NOT has_table_privilege('life_prod_issuer','inbox_items','SELECT')
+ AND NOT has_column_privilege('life_prod_issuer','users','password_hash','SELECT')
+ AND NOT has_column_privilege('life_prod_issuer','users','active','UPDATE')
+ AND has_column_privilege('life_prod_issuer','users','created_at','UPDATE')
+ AND NOT EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member WHERE r.rolname IN ('life_prod_issuer','life_prod_app','life_prod_migrator'))
+ AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname IN ('life_prod_issuer','life_prod_app','life_prod_migrator') AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls));
+SQL
+)" = t ]]
+echo 'Production database role/migration/admission checks PASS'
+echo "Starting isolated production web and edge"
+guarded dc up -d --wait --wait-timeout 120 web edge
+docker inspect $(dc ps -q db web edge) | python3 deploy/production-ci/inspect-check.py
+# The exact backend refuses a direct local HTTP call and a fake proxy proof.
+dc exec -T web node --input-type=module -e 'const r=await fetch("http://"+process.env.LIFE_BIND_HOST+":8080/health/ready",{headers:{"Host":"life.example.test","x-forwarded-proto":"https","x-forwarded-for":"192.0.2.1","x-life-proxy":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}); if(r.status!==403)process.exit(1)'
+# Validate/acquire the independently pinned Caddy on the host's network; all test traffic uses private bridges.
+docker pull --platform linux/amd64 "$caddy_image" >/dev/null
+# Only the disposable proxy sees its synthetic TLS key. No application proof or DB mounts.
+caddy_mounts=(
+ --mount "type=bind,src=$CI_SOURCE/app/deploy/production-ci/Caddyfile,dst=/etc/caddy/Caddyfile,readonly"
+ --mount "type=bind,src=$LIFE_PROD_SECRET_DIR/certificate,dst=/run/life-caddy/certificate,readonly"
+ --mount "type=bind,src=$LIFE_PROD_SECRET_DIR/tls_key,dst=/run/life-caddy/tls_key,readonly"
+ --tmpfs /data:rw,mode=1777 --tmpfs /config:rw,mode=1777
+)
+caddy_security=(--read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --pids-limit 64 --memory 128m --memory-swap 128m --cpus .25)
+docker run --rm --network none "${caddy_security[@]}" "${caddy_mounts[@]}" --entrypoint caddy "$caddy_image" validate --config /etc/caddy/Caddyfile --adapter caddyfile
+docker run --rm --network none "${caddy_security[@]}" "${caddy_mounts[@]}" --entrypoint caddy "$caddy_image" adapt --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+docker run -d --name "$caddy" "${caddy_security[@]}" "${caddy_mounts[@]}" --network "$client_net" --ip 172.29.43.2 --network-alias life.example.test --entrypoint caddy "$caddy_image" run --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+caddy_created=1
+docker network connect --ip "$LIFE_CADDY_PEER" "$ingress" "$caddy"
+# Actual client IP tested using hashed auth limit bucket from this separately addressed client.
+input="$LIFE_PROD_SECRET_DIR/browser-input"
+status="$LIFE_PROD_SECRET_DIR/browser-status"
+run=$(openssl rand -hex 8)
+for suffix in a b; do
+  login="qa_${run}_$suffix"
+  printf '%s\n' "$login" | dc run --rm --no-deps -T delivery admin invite
+  f="$LIFE_PROD_SECRET_DIR/delivery/invite.secret"
+  [[ "$(stat -c %u:%a "$f")" = 1000:600 && ! -L "$f" ]]
+  printf '%s\n' "$login" >> "$input"
+  cat "$f" >> "$input"; printf '\n' >> "$input"
+  rm "$f"
+done
+settle
+browser_created=1
+docker run --name "$browser" --network "$client_net" --ip 172.29.43.10 --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --group-add 1000 --pids-limit 150 --memory 768m --memory-swap 768m --cpus .75 --shm-size 128m --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m -e HOME=/tmp \
+ --mount "type=bind,src=$CI_SOURCE/app/deploy/production-ci/browser.mjs,dst=/life/deploy/production-browser-ci.mjs,readonly" \
+ --mount "type=bind,src=$LIFE_PROD_SECRET_DIR/certificate,dst=/run/life-caddy/certificate,readonly" \
+ --entrypoint node -i "sirius-life-browser:$LIFE_REVISION" deploy/production-browser-ci.mjs < "$input" > "$status" 2>&1 &
+runner=$!
+limit=$((SECONDS+150))
+until grep -qx PROD_RESTART_READY "$status"; do
+  capacity 900 8 3 && kill -0 "$runner" && (( SECONDS < limit )) || { echo 'Production browser gate failed before restart'; grep -E '^QA failed at [a-zA-Z0-9 _-]+$' "$status" >&2 || :; exit 1; }
+  sleep 1
+done
+id=$(dc ps -q web)
+dc stop -t 15 web
+[[ "$(docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' "$id")" = '0 false' ]]
+docker logs --tail 1 "$id" 2>&1 | grep -qx Stopped
+sleep 2
+dc start web
+limit=$((SECONDS+90))
+while kill -0 "$runner" 2>/dev/null; do capacity 900 8 3 && (( SECONDS < limit )) || exit 1; sleep 1; done
+if ! wait "$runner"; then
+  grep -E '^QA failed at [a-zA-Z0-9 _-]+$' "$status" >&2 || :
+  exit 1
+fi
+grep -qx PRODUCTION_BROWSER_PASS "$status"
+docker logs "$caddy" > "$LIFE_PROD_SECRET_DIR/caddy.log" 2>&1
+docker logs "$(dc ps -q web)" > "$LIFE_PROD_SECRET_DIR/web.log" 2>&1
+docker logs "$(dc ps -q edge)" > "$LIFE_PROD_SECRET_DIR/edge.log" 2>&1
+python3 - "$LIFE_PROD_SECRET_DIR" <<'PYLOG'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1])
+tokens=(p/"browser-input").read_text().splitlines()[1::2]
+tokens += [(p/"proof").read_text().strip()]
+for f in ("caddy.log","web.log","edge.log"):
+    content=(p/f).read_text(errors="replace")
+    assert all(t not in content for t in tokens), "synthetic credential appeared in log"
+print("No synthetic proof/invite leaked to proxy/backend logs")
+PYLOG
+rm "$input" "$status" "$LIFE_PROD_SECRET_DIR/"{caddy,web,edge}.log
+bucket=$(printf '%s' 'register:ip:172.29.43.10' | sha256sum | cut -d ' ' -f1)
+spoof=$(printf '%s' 'register:ip:192.0.2.123' | sha256sum | cut -d ' ' -f1)
+[[ "$(admin psql -XAtq -d life_prod -c "SELECT EXISTS(SELECT 1 FROM auth_limits WHERE bucket='$bucket') AND NOT EXISTS(SELECT 1 FROM auth_limits WHERE bucket='$spoof')")" = t ]]
+echo 'Actual Caddy TLS, browser, tenant separation, proxy IP, TERM and replay PASS'
+# Interim restore isolation: independent DATABASE with no app/issuer CONNECT on the
+# synthetic cluster. A distinct cluster, encrypted off-host copy, RPO/RTO remain mandatory.
+temp="$LIFE_PROD_SECRET_DIR/test.dump"
+restore="life_restore_$run"
+owner pg_dump -Fc -n public --no-owner --no-acl -d life_prod > "$temp"
+sha256sum "$temp" > "$temp.sha256"; sha256sum -c "$temp.sha256" >/dev/null
+admin createdb -T template0 "$restore"
+admin psql -X -v ON_ERROR_STOP=1 -d "$restore" -c "REVOKE ALL ON DATABASE $restore FROM PUBLIC; GRANT CONNECT ON DATABASE $restore TO life_prod_migrator; REVOKE ALL ON SCHEMA public FROM PUBLIC; GRANT USAGE,CREATE ON SCHEMA public TO life_prod_migrator"
+owner pg_restore --exit-on-error --single-transaction --no-owner --no-acl -d "$restore" < "$temp"
+# Eight core table count and content digests; no row values emitted.
+for table in users sessions tasks receipts journal_entries journal_moods inbox_items schema_migrations; do
+  count="SELECT count(*) FROM public.$table"
+  sql="SELECT to_jsonb(t)::text FROM public.$table t ORDER BY to_jsonb(t)::text"
+  [[ "$(owner psql -XAtq -d life_prod -c "$count")" = "$(owner psql -XAtq -d "$restore" -c "$count")" ]]
+  source_hash=$(owner psql -XAtq -d life_prod -c "$sql" | sha256sum)
+  restored_hash=$(owner psql -XAtq -d "$restore" -c "$sql" | sha256sum)
+  [[ "$source_hash" = "$restored_hash" ]]
+done
+[[ "$(admin psql -XAtq -d life_prod -c "SELECT NOT has_database_privilege('life_prod_app','$restore','CONNECT') AND NOT has_database_privilege('life_prod_issuer','$restore','CONNECT')")" = t ]]
+echo 'Synthetic same-cluster independent DB restore: eight tables and ACL PASS'
+capacity 900 8 3
+echo 'PRODUCTION_SHAPE_SMOKE_PASS (not full acceptance; no release artifact)'

@@ -1,0 +1,23 @@
+{
+ admin off
+}
+life.example.test {
+ tls /run/life-caddy/certificate /run/life-caddy/tls_key
+ route {
+  @wrong expression `{http.request.tls.server_name} != "life.example.test" || {http.request.host} != "life.example.test" || {http.request.scheme} != "https"`
+  respond @wrong 403
+  @internal path /health /health/* /admin /admin/* /api/admin /api/admin/* /api/access /api/access/* /mcp /mcp/*
+  respond @internal 404
+  request_header -Forwarded
+  request_header -X-Real-IP
+  request_header -X-Life-Proxy
+  request_header -X-Forwarded-*
+  header Strict-Transport-Security "max-age=31536000"
+  reverse_proxy 172.29.42.2:8081 {
+   header_up Host life.example.test
+   header_up -X-Forwarded-Host
+   header_up X-Forwarded-Proto https
+   header_up X-Forwarded-For {http.request.remote.host}
+  }
+ }
+}
