@@ -25,8 +25,8 @@ export async function request(
     );
   return change ? request(profile) : r.json();
 }
-export async function csrf() {
-  const r = await fetch("/api/auth/csrf");
+export async function csrf(signal?: AbortSignal) {
+  const r = await fetch("/api/auth/csrf", { signal });
   if (!r.ok) throw Error();
   return (await r.json()).token as string;
 }

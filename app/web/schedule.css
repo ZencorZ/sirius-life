@@ -1,0 +1,214 @@
+.schedule {
+  display: grid;
+  gap: 18px;
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+  color: #182f3c;
+}
+.schedule h2,
+.scPreview b {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+}
+.schedule h2 svg,
+.scPreview svg {
+  color: #10695e;
+}
+.schedule fieldset {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+.schedule label,
+.schedule legend {
+  font-weight: 600;
+  font-size: 15px;
+  padding: 0;
+}
+.schedule legend {
+  margin-bottom: 8px;
+}
+.schedule label {
+  display: grid;
+  gap: 7px;
+}
+.schedule :is(details, fieldset) label {
+  margin-top: 10px;
+}
+.schedule input {
+  width: 100%;
+  min-height: 44px;
+  font-weight: 400;
+  border-color: #9fb7b2;
+  color: #182f3c;
+  background: white;
+}
+.scChoice,
+.scDays {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.scChoice {
+  grid-auto-columns: 1fr;
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  background: #eff4f2;
+  border-radius: 14px;
+  padding: 4px;
+}
+.schedule button {
+  padding: 5px 2px;
+  min-height: 40px;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #28484b;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  white-space: normal;
+}
+.scDays button {
+  border-color: #c5d7d2;
+  background: #f8faf9;
+  font-variant-numeric: tabular-nums;
+}
+.schedule button:hover {
+  background: #dcece8;
+  color: #173945;
+}
+.schedule button[aria-pressed="true"] {
+  background: #10695e;
+  color: white;
+  box-shadow: 0 2px 4px #18364218;
+}
+.schedule :focus-visible {
+  outline: 3px solid #225aa1;
+  outline-offset: 2px;
+  z-index: 1;
+}
+.schedule summary {
+  cursor: pointer;
+  color: #10695e;
+  font-weight: 600;
+  padding-block: 6px;
+}
+.schedule p {
+  font-size: 14px;
+  color: #48616a;
+  line-height: 1.45;
+  margin: 9px 0 0;
+}
+.scPreview {
+  border-radius: 14px;
+  background: #edf6f2;
+  padding: 14px;
+  font-size: 15px;
+}
+.scPreview > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.scPreview time {
+  background: white;
+  border-radius: 8px;
+  padding: 6px 8px;
+  color: #174a42;
+  font-variant-numeric: tabular-nums;
+}
+.scPreview:has([role="alert"]) {
+  color: #882f21;
+  background: #fff2ec;
+}
+@container (max-width:480px) {
+  .scChoice {
+    grid-auto-flow: row;
+    grid-template-columns: 1fr 1fr;
+  }
+  .scChoice button:last-child:nth-child(odd) {
+    grid-column: 1/-1;
+  }
+  .scDays {
+    gap: 4px;
+  }
+  .scPreview {
+    padding: 10px;
+  }
+  .scPreview time {
+    font-size: 13px;
+    padding: 6px 3px;
+  }
+}
+.series header,
+.seriesBox form {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.series h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.series summary {
+  cursor: pointer;
+  padding-block: 14px;
+  color: #10695e;
+}
+.seriesBox {
+  background: #f5faf8;
+  padding: 14px;
+  border-radius: 16px;
+  margin-block: 12px;
+}
+.series button,
+.series strong,
+.seriesBox {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.series :focus-visible {
+  outline: 3px solid #235da8;
+  outline-offset: 2px;
+}
+.series p {
+  font-size: 14px;
+  margin: 4px 0;
+}
+.series [role="alert"] {
+  color: #942c25;
+}
+.seriesBox input {
+  min-height: 40px;
+}
+.seriesBox label {
+  flex-wrap: wrap;
+}
+.seriesBox input:not([type="checkbox"]) {
+  max-width: 100%;
+}
+.seriesBox strong {
+  font-size: 17px;
+  margin: 0;
+  width: 100%;
+}
+.seriesBox form > label:first-child {
+  display: grid;
+  width: 100%;
+  gap: 8px;
+}
+.seriesBox input[type="checkbox"] {
+  min-height: 0;
+}
+.seriesBox summary {
+  font-weight: 600;
+}
+.series .task span {
+  min-width: 0;
+}

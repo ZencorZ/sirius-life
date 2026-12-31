@@ -1,3 +1,7 @@
+/// <reference types="vite/client" />
+import { Habits } from "./habits";
+import { localSeries, useSeries } from "./series";
+import { TaskSchedule, newSchedule, evaluateSchedule } from "./schedule";
 import { GlobalSearch } from "./search";
 import { InboxView } from "./inbox";
 import { Inbox } from "lucide-react";
@@ -22,6 +26,7 @@ import {
 import { localDay, type Task, type Command } from "@life/contracts";
 import { request, StaleTask } from "./data";
 import "./style.css";
+const habitsDev = import.meta.env.MODE === "habits";
 const pages = [
   "Сегодня",
   "Планы",
@@ -29,6 +34,7 @@ const pages = [
   "Хронология",
   "Дневник",
   "Входящие",
+  "Привычки",
 ];
 const icons = [Sun, ListChecks, CalendarDays, History, BookOpen];
 function Workspace({
@@ -98,6 +104,21 @@ function Workspace({
     const title = String(f.get("title")).trim(),
       day = String(f.get("day")),
       show_on_calendar = f.has("calendar");
+    if (!editing && localSeries && schedule.frequency !== "once") {
+      const v = evaluateSchedule(schedule).value;
+      if (v?.rule)
+        return series.write(
+          {
+            action: "create_series",
+            title,
+            show_on_calendar,
+            rule: v.rule,
+            key: crypto.randomUUID(),
+          },
+          closeEditor,
+        );
+      return;
+    }
     if (!editing)
       return run({ action: "create", title, day, show_on_calendar });
     if (!latest) return;
@@ -133,6 +154,8 @@ function Workspace({
   const first = new Date(day.slice(0, 7) + "-01T12:00:00Z");
   const last = new Date(first);
   last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  const series = useSeries(profile, page, today, day, last);
+  const [schedule, setSchedule] = useState(newSchedule());
   return (
     <>
       <aside>
@@ -209,14 +232,23 @@ function Workspace({
           {page < 3 && (
             <button
               className="primary"
-              disabled={busy || editing !== undefined}
-              onClick={() => edit(null)}
+              disabled={
+                busy || series.busy || series.editing || editing !== undefined
+              }
+              onClick={() => {
+                series.close();
+                setSchedule(newSchedule(page === 2 ? day : today));
+                edit(null);
+              }}
             >
               <Plus />
               Задача
             </button>
           )}
         </header>
+        {habitsDev && (
+          <Habits sid={profile} page={page} today={today} zone={zone} go={go} />
+        )}
         <InboxView
           target={target?.section === "inbox" ? target : undefined}
           sid={profile}
@@ -266,7 +298,10 @@ function Workspace({
                         aria-label={date}
                         className={
                           (date === day ? "primary " : "") +
-                          (tasks.some(
+                          (series.items.some(
+                            (o) => o.show_on_calendar && o.display_day === date,
+                          ) ||
+                          tasks.some(
                             (t) => t.show_on_calendar && t.day === date,
                           )
                             ? "dot"
@@ -350,15 +385,28 @@ function Workspace({
                   {editing?.details && (
                     <p className="taskDetails">{editing.details}</p>
                   )}
-                  <label>
-                    Дата
-                    <input
-                      required
-                      name="day"
-                      type="date"
-                      defaultValue={editing?.day ?? (page === 2 ? day : today)}
-                    />
-                  </label>
+                  {!editing && localSeries ? (
+                    <>
+                      <TaskSchedule
+                        draft={schedule}
+                        onChange={setSchedule}
+                        savedDates
+                      />
+                      {series.message}
+                    </>
+                  ) : (
+                    <label>
+                      Дата
+                      <input
+                        required
+                        name="day"
+                        type="date"
+                        defaultValue={
+                          editing?.day ?? (page === 2 ? day : today)
+                        }
+                      />
+                    </label>
+                  )}
                   <label>
                     <input
                       type="checkbox"
@@ -379,11 +427,27 @@ function Workspace({
                       </button>
                     )
                   ) : (
-                    <button disabled={busy} className="primary">
+                    <button
+                      disabled={
+                        busy ||
+                        series.busy ||
+                        (!editing &&
+                          localSeries &&
+                          !evaluateSchedule(schedule).value)
+                      }
+                      className="primary"
+                    >
                       Сохранить
                     </button>
                   )}
-                  <button type="button" disabled={busy} onClick={closeEditor}>
+                  <button
+                    type="button"
+                    disabled={busy || series.busy}
+                    onClick={() => {
+                      series.close();
+                      closeEditor();
+                    }}
+                  >
                     {conflict
                       ? latest
                         ? "Принять сохранённую версию"
@@ -464,6 +528,7 @@ function Workspace({
                       </article>
                     ))}
             </section>
+            {editing === undefined && series.panel}
           </>
         )}
       </main>
