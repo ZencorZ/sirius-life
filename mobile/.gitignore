@@ -1,0 +1,7 @@
+/android/
+/www/
+*.jks
+*.keystore
+*.apk
+*.aab
+local.properties

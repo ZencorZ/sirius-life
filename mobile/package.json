@@ -1,0 +1,20 @@
+{
+  "name": "sirius-life-shell",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "sync": "node shell.mjs sync",
+    "check": "node shell.mjs check",
+    "doctor": "node shell.mjs doctor",
+    "build:debug": "node shell.mjs build",
+    "smoke": "node smoke.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.7.2",
+    "@capacitor/cli": "8.7.2",
+    "@capacitor/core": "8.7.2"
+  }
+}
