@@ -1,3 +1,5 @@
+import { searchInput } from "@life/contracts";
+import { search } from "./search";
 import { validWebRequest, type ProxyProfile } from "./web-policy";
 import { inboxRoutes } from "./inbox";
 import { journalRoutes } from "./journal";
@@ -49,6 +51,14 @@ export async function server(path?: string | Database, proxy?: ProxyProfile, pro
   if (!proxy) access(app, db);
   journalRoutes(app, db);
   inboxRoutes(app, db);
+  app.post("/api/search", async (req, res) => {
+    const me = await identity(db, req);
+    if (!me || me.sid !== req.headers["x-session-id"])
+      return res.code(401).send();
+    const input = searchInput.safeParse(req.body);
+    if (!input.success) return res.code(400).send();
+    return search(db, me.id, input.data);
+  });
   const tasks = new TaskService(db);
   app.route({
     method: ["GET", "POST"],

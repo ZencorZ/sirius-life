@@ -46,6 +46,15 @@ test("private edge permits only exact Caddy peer and public application routes",
   ]) assert.equal(edgeHeaders({ ...base, rawHeaders: [...base.rawHeaders, ...header] }, config), undefined);
   const post = { ...base, method: "POST", url: "/api/tasks" };
   assert.equal(edgeHeaders(post, config), undefined);
+  const search = { ...post, url: "/api/search", rawHeaders: [...base.rawHeaders,
+    "Origin", env.LIFE_WEB_ORIGIN, "Content-Type", "application/json", "Content-Length", "32",
+    "X-CSRF-Token", "synthetic", "X-Session-Id", "synthetic"] };
+  assert.equal(edgeHeaders(search, config)["x-session-id"], "synthetic");
+  assert.equal(edgeHeaders({ ...search, rawHeaders: base.rawHeaders }, config), undefined);
+  for (const method of ["GET", "HEAD", "DELETE", "PUT"])
+    assert.equal(edgeHeaders({ ...search, method }, config), undefined);
+  for (const url of ["/api/search?query=test", "/api/search/", "/mcp", "/api/access"])
+    assert.equal(edgeHeaders({ ...search, url }, config), undefined);
   const accepted = edgeHeaders({ ...post, rawHeaders: [...base.rawHeaders, "Origin", env.LIFE_WEB_ORIGIN,
     "Content-Type", "application/json", "Content-Length", "32768", "Cookie", "synthetic=1",
     "X-CSRF-Token", "synthetic", "X-Session-Id", "synthetic", "Idempotency-Key", "synthetic"] }, config);

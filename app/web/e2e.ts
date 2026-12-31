@@ -270,7 +270,19 @@ try {
         .getByText("Сохранено во входящих", { exact: false })
         .first()
         .waitFor();
-      await click("Входящие");
+      const find = async (query: string) => {
+        await p.getByLabel("Глобальный поиск").fill(query);
+        await click("Найти");
+        await p.locator(".hit").first().waitFor();
+        await fits();
+        await p.locator(".hit").click();
+      };
+      await p.getByLabel("Глобальный поиск").fill("Ничегоненайдено123");
+      await click("Найти");
+      await p.getByText(/Совпадений нет/).waitFor();
+      await find("ДЛИННЫЙ");
+      assert.equal(await p.getByLabel("Текст входящего").inputValue(), long);
+      await click("Отмена");
       await click("В архив");
       await click("Архив");
       await click("Вернуть");
@@ -283,8 +295,7 @@ try {
       await fits();
       await click("Перенести");
       await p.getByText("Всё разобрано").waitFor();
-      await click("Планы");
-      await p.locator("article").getByText("Разобрано").click();
+      await find("длинный");
       assert.equal(await p.locator(".taskDetails").textContent(), long);
       await click("Отмена");
       await click("Входящие");
@@ -295,8 +306,7 @@ try {
       await fits();
       await click("Перенести");
       await p.getByText("Всё разобрано").waitFor();
-      await click("Дневник");
-      await p.getByText("Из входящих", { exact: true }).click();
+      await find("из ВХОДЯЩИХ");
       assert.equal(await p.getByLabel("Время записи").inputValue(), "");
       await click("Выйти");
       await p.getByLabel("Логин").waitFor();

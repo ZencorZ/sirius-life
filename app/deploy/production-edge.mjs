@@ -64,6 +64,7 @@ const accepted = new Set([
 function allowedRoute(method, url) {
   if (typeof url !== "string" || !url.startsWith("/") || url.startsWith("//") ||
       /[\\#\r\n]/.test(url)) return false;
+  if (method === "POST" && url === "/api/search") return true;
   const path = url.split("?")[0];
   if (["GET", "HEAD"].includes(method))
     return path === "/" || /^\/assets\/[A-Za-z0-9._-]+$/.test(path) ||
