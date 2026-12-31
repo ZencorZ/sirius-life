@@ -27,7 +27,8 @@
     "build": "tsc && vite build web",
     "test": "tsx --test api/test.ts",
     "e2e": "tsx web/e2e.ts",
-    "admin": "tsx api/admin.ts"
+    "admin": "tsx api/admin.ts",
+    "test:recurrence": "node --import tsx --test contracts/recurrence.test.ts"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.6.0",
