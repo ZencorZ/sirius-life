@@ -1,3 +1,4 @@
+import { RecurringTaskService } from "./recurring-task-service";
 import { searchInput } from "@life/contracts";
 import { search } from "./search";
 import { validWebRequest, type ProxyProfile } from "./web-policy";
@@ -77,5 +78,17 @@ export async function server(path?: string | Database, proxy?: ProxyProfile, pro
       return typeof result === "number" ? res.code(result).send() : result;
     },
   });
+  // Only authenticated dev/staging adapter. Production remains on its
+  // separately reviewed candidate and has no recurring route or DB grants.
+  if (process.env.NODE_ENV !== "production") {
+    const recurring = new RecurringTaskService(db);
+    app.post("/api/recurring-tasks", async (req, res) => {
+      const me = await identity(db, req);
+      if (!me || me.sid !== req.headers["x-session-id"])
+        return res.code(401).send();
+      const result = await recurring.run(me.id, req.body);
+      return typeof result === "number" ? res.code(result).send() : result;
+    });
+  }
   return app;
 }

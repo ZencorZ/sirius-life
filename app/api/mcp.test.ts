@@ -153,7 +153,19 @@ try {
   );
   await assert.rejects(login(scopes[0]), /verifier rejected/);
   const { sdk, call, headers } = await login(scopes.join(" "));
-  assert.equal((await sdk.listTools()).tools.length, 9);
+  assert.equal((await sdk.listTools()).tools.length, 22);
+  const recurringInput={key:key(),title:"Synthetic MCP recurring",rule:{frequency:"daily",start_day:"2026-01-01",end:{type:"count",count:13}}};
+  const recurringResult=await call("recurring_create_series",recurringInput);
+  const recurringId=recurringResult.structuredContent?.series_id;
+  assert.ok(recurringId);
+  assert.deepEqual((await call("recurring_create_series",recurringInput)).structuredContent,recurringResult.structuredContent);
+  const recurringPage=await call("recurring_list_occurrences",{series_id:recurringId,from_day:"2026-01-01",through_day:"2026-01-31"});
+  assert.equal((recurringPage.structuredContent?.occurrences as unknown[]).length,13);
+  const recurringDone={series_id:recurringId,series_version:1,original_day:"2026-01-13",occurrence_version:0,key:key()};
+  const recurringCompleted=await call("recurring_complete_occurrence",recurringDone);
+  assert.equal(recurringCompleted.structuredContent?.occurrence_version,1);
+  assert.deepEqual((await call("recurring_complete_occurrence",recurringDone)).structuredContent,recurringCompleted.structuredContent);
+
   const input = {
     key: key(),
     title: "MCP sample",
@@ -204,11 +216,13 @@ try {
     }, id);
   }
   const read = await login(scopes.join(" "), p.context(), true);
-  assert.equal((await read.sdk.listTools()).tools.length, 3);
+  assert.equal((await read.sdk.listTools()).tools.length, 7);
   await forbidden(read.call, "create", { ...input, key: key() });
+  await forbidden(read.call, "recurring_create_series", {...recurringInput,key:key()});
   const write = await login(scopes[1]);
-  assert.equal((await write.sdk.listTools()).tools.length, 5);
+  assert.equal((await write.sdk.listTools()).tools.length, 14);
   await forbidden(write.call, "get", { id });
+  await forbidden(write.call, "recurring_get_series", {series_id:recurringId});
   await forbidden(call, "delete", { id, version: 2, key: key() });
   await forbidden(call, "create", { ...input, key: key(), owner_id: key() });
   const other = await browser.newContext();
@@ -221,6 +235,7 @@ try {
   await page.getByRole("button", { name: "Создать аккаунт" }).click();
   await page.getByText("bravo · Сеансы").waitFor();
   const b = await login(scopes.join(" "), other);
+  await forbidden(b.call,"recurring_get_series",{series_id:recurringId});
   for (const name of ["get", "complete", "propose_delete"])
     await forbidden(
       b.call,
