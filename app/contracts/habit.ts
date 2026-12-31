@@ -31,7 +31,7 @@ const text = (max: number) =>
       }
     });
 // A user-selected IANA zone, not an arbitrary offset or machine-local timezone.
-export const habitTimeZone = z
+export const habitTimeZoneInput = z
   .string()
   .min(1)
   .max(128)
@@ -44,12 +44,13 @@ export const habitTimeZone = z
     } catch {
       return false;
     }
-  })
-  .transform(
-    (s) =>
-      new Intl.DateTimeFormat("en-US", { timeZone: s }).resolvedOptions()
-        .timeZone,
-  );
+  });
+// Canonicalization belongs in the command parser so REST and MCP receipt hashes agree.
+export const habitTimeZone = habitTimeZoneInput.transform(
+  (s) =>
+    new Intl.DateTimeFormat("en-US", { timeZone: s }).resolvedOptions()
+      .timeZone,
+);
 export const habitMode = z.enum(["active", "paused", "archived"]);
 const fields = {
   title: text(160),
@@ -64,7 +65,7 @@ export const habitCreated = z.strictObject(ver);
 export const habit = z.strictObject({
   ...ver,
   ...fields,
-  time_zone: habitTimeZone,
+  time_zone: habitTimeZoneInput,
   mode: habitMode,
   effective_from: day,
   state_epoch: stateEpoch,

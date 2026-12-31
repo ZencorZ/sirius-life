@@ -1,3 +1,4 @@
+import { HabitService } from "./habit-service";
 import { RecurringTaskService } from "./recurring-task-service";
 import { searchInput } from "@life/contracts";
 import { search } from "./search";
@@ -82,6 +83,14 @@ export async function server(path?: string | Database, proxy?: ProxyProfile, pro
   // separately reviewed candidate and has no recurring route or DB grants.
   if (process.env.NODE_ENV !== "production") {
     const recurring = new RecurringTaskService(db);
+    const habits = new HabitService(db);
+    app.post("/api/habits", async (req, res) => {
+      const me = await identity(db, req);
+      if (!me || me.sid !== req.headers["x-session-id"])
+        return res.code(401).send();
+      const result = await habits.run(me.id, req.body);
+      return typeof result === "number" ? res.code(result).send() : result;
+    });
     app.post("/api/recurring-tasks", async (req, res) => {
       const me = await identity(db, req);
       if (!me || me.sid !== req.headers["x-session-id"])

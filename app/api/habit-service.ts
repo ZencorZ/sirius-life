@@ -23,6 +23,14 @@ import {
 } from "@life/contracts";
 import type { Database, Sql } from "./database";
 import { digest } from "./tokens";
+import { authorized, record, type Actor } from "./task-service";
+export const habitScopes = ["habits:read", "habits:write"] as const;
+export const habitScope = (action: HabitOperation["action"]) =>
+  action === "get_habit" ||
+  action === "streak_chunk" ||
+  action.startsWith("list_")
+    ? habitScopes[0]
+    : habitScopes[1];
 
 type Window = { from_day: string; through_day: string };
 type Change = Extract<HabitOperation, { key: string }>;
@@ -505,59 +513,110 @@ async function write(
   );
   return result;
 }
+async function execute(
+  tx: Sql,
+  owner: string,
+  c: HabitOperation,
+  now: Date,
+): Promise<Outcome> {
+  if ("key" in c) return write(tx, owner, c, now);
+  if (c.action === "list_habits" || c.action === "list_owner_history") {
+    const p = await page(
+      tx,
+      owner,
+      c.action === "list_habits" ? c.limit : c.limit_habits,
+      c.action === "list_habits" ? c.offset : c.offset_habits,
+    );
+    const views: HabitView[] = [];
+    for (const h of p.habits) views.push(await view(tx, owner, h, now));
+    if (c.action === "list_habits") return { habits: views, more: p.more };
+    const histories: HabitHistory[] = [];
+    for (const h of views) {
+      const days = await project(tx, owner, h, c);
+      if (days === 400) return 400;
+      histories.push({ habit: h, days });
+    }
+    return { habits: histories, more_habits: p.more };
+  }
+  const h = await get(tx, owner, c.habit_id, "share");
+  if (!h) return 404;
+  const v = await view(tx, owner, h, now);
+  if (c.action === "get_habit") return v;
+  if (c.action === "streak_chunk")
+    return streak(tx, owner, v, c.through_day ?? v.today, c.snapshot);
+  const days = await project(tx, owner, v, c);
+  return days === 400 ? 400 : { habit: v, days };
+}
 export class HabitService {
   // Clock injection is local test-only; no caller-provided clock/date controls marks.
   constructor(
     private db: Database,
     private clock: () => Date = () => new Date(),
   ) {}
-  async run(actor: string, input: unknown): Promise<Outcome> {
+  async run(actor: Actor | string, input: unknown): Promise<Outcome> {
     if (process.env.NODE_ENV === "production") return 403;
     const op = habitOperation.safeParse(input),
-      owner = z.uuid().toLowerCase().safeParse(actor);
+      owner = z
+        .uuid()
+        .toLowerCase()
+        .safeParse(typeof actor === "string" ? actor : actor.owner);
     if (!op.success) return 400;
     if (!owner.success) return 403;
     const c = op.data,
       now = this.clock();
     if (!Number.isFinite(now.getTime())) throw Error("Invalid server clock");
     return this.db.transaction(async (tx) => {
-      if (
-        !(
-          await tx.query(
-            "SELECT id FROM users WHERE id=$1 AND active FOR SHARE",
-            [owner.data],
-          )
-        ).rows.length
-      )
-        return 403;
-      if ("key" in c) return write(tx, owner.data, c, now);
-      if (c.action === "list_habits" || c.action === "list_owner_history") {
-        const p = await page(
-          tx,
-          owner.data,
-          c.action === "list_habits" ? c.limit : c.limit_habits,
-          c.action === "list_habits" ? c.offset : c.offset_habits,
-        );
-        const views: HabitView[] = [];
-        for (const h of p.habits)
-          views.push(await view(tx, owner.data, h, now));
-        if (c.action === "list_habits") return { habits: views, more: p.more };
-        const histories: HabitHistory[] = [];
-        for (const h of views) {
-          const days = await project(tx, owner.data, h, c);
-          if (days === 400) return 400;
-          histories.push({ habit: h, days });
+      if (typeof actor === "string") {
+        if (
+          !(
+            await tx.query(
+              "SELECT id FROM users WHERE id=$1 AND active FOR SHARE",
+              [owner.data],
+            )
+          ).rows.length
+        )
+          return 403;
+      } else {
+        const grant = await authorized(tx, actor),
+          scope = habitScope(c.action);
+        if (
+          !grant?.scopes.includes(scope) ||
+          !actor.permissions.includes(scope)
+        ) {
+          await record(tx, actor, "habit_" + c.action, "forbidden");
+          return 403;
         }
-        return { habits: histories, more_habits: p.more };
       }
-      const h = await get(tx, owner.data, c.habit_id, "share");
-      if (!h) return 404;
-      const v = await view(tx, owner.data, h, now);
-      if (c.action === "get_habit") return v;
-      if (c.action === "streak_chunk")
-        return streak(tx, owner.data, v, c.through_day ?? v.today, c.snapshot);
-      const days = await project(tx, owner.data, v, c);
-      return days === 400 ? 400 : { habit: v, days };
+      const result = await execute(tx, owner.data, c, now);
+      if (typeof actor !== "string") {
+        const before =
+          "day_version" in c
+            ? c.day_version
+            : c.action === "edit_habit"
+              ? c.habit_version
+              : undefined;
+        const after =
+          typeof result === "object" && "day_version" in result
+            ? result.day_version
+            : typeof result === "object" && "habit_version" in result
+              ? result.habit_version
+              : undefined;
+        await record(
+          tx,
+          actor,
+          "habit_" + c.action,
+          typeof result === "number" ? String(result) : "ok",
+          typeof result === "object" && "habit_id" in result
+            ? result.habit_id
+            : "habit_id" in c
+              ? c.habit_id
+              : undefined,
+          "key" in c ? c.key : undefined,
+          before,
+          after,
+        );
+      }
+      return result;
     });
   }
 }
