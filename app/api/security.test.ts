@@ -28,7 +28,7 @@ for (const kind of ["embedded", "pg", "private-peer"] as const) {
       let db = open();
       await migrate(db);
       await db.exec(
-        "DROP TABLE task_occurrence_states,task_series,auth_limits; ALTER TABLE auth_tokens DROP COLUMN invite_login, DROP COLUMN revoked_at; ALTER TABLE sessions DROP COLUMN secure_web; DELETE FROM schema_migrations WHERE name>='006.sql'",
+        "DROP TABLE task_occurrence_states,task_series_revisions,task_series,auth_limits; ALTER TABLE auth_tokens DROP COLUMN invite_login, DROP COLUMN revoked_at; ALTER TABLE sessions DROP COLUMN secure_web; DELETE FROM schema_migrations WHERE name>='006.sql'",
       );
       const oldPassword = secret();
       const history = async () =>
@@ -92,7 +92,7 @@ for (const kind of ["embedded", "pg", "private-peer"] as const) {
       const before = await snapshot();
       await assert.rejects(migrate(db, true), /migrate/);
       await migrate(db);
-      assert.deepEqual(await history(), [...previous, "006.sql", "007.sql"]);
+      assert.deepEqual(await history(), [...previous, "006.sql", "007.sql", "008.sql"]);
       assert.equal(await snapshot(), before);
       await migrate(db);
       await migrate(db, true);
@@ -109,7 +109,8 @@ for (const kind of ["embedded", "pg", "private-peer"] as const) {
       );
       const profile = {
         origin: "https://life.example.test",
-        peer: kind === "private-peer" ? "172.29.40.3" : "127.0.0.1",
+        // Documentation-only address: trusted non-loopback peer in an injected request.
+        peer: kind === "private-peer" ? "192.0.2.2" : "127.0.0.1",
         proof: secret(),
       };
       let app = await server(db, profile);

@@ -1,3 +1,5 @@
+import { registerRecurringTasks } from "./recurring-task-tools";
+import type { RecurringTaskService } from "./recurring-task-service";
 import { sections, searchInput, searchOutput } from "@life/contracts";
 import type { InboxService } from "./inbox";
 import { registerInbox } from "./inbox-tools";
@@ -69,10 +71,12 @@ export async function serveTasks(
   service: TaskService,
   journal: JournalService,
   inbox: InboxService,
+  recurring: RecurringTaskService,
 ) {
   const server = new McpServer({ name: "sirius-life", version: "0.2.0" });
   registerJournal(server, actor, journal);
   registerInbox(server, actor, inbox);
+  registerRecurringTasks(server, actor, recurring);
   if (sections.some((k) => actor.permissions.includes(k + ":read")))
     server.registerTool(
       "search",

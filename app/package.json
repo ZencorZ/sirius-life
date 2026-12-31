@@ -29,7 +29,8 @@
     "e2e": "tsx web/e2e.ts",
     "admin": "tsx api/admin.ts",
     "test:recurrence": "node --import tsx --test contracts/recurrence.test.ts",
-    "test:recurring-task": "node --import tsx --test api/recurring-task.test.ts"
+    "test:recurring-task": "node --import tsx --test api/recurring-task.test.ts",
+    "test:recurring-adapter": "node --import tsx --test api/recurring-task-adapter.test.ts"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.6.0",

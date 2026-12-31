@@ -10,6 +10,7 @@ const scripts = [
   "005.sql",
   "006.sql",
   "007.sql",
+  "008.sql",
 ];
 export async function migrate(db: Database, checkOnly = false) {
   const files = await Promise.all(

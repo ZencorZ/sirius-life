@@ -21,7 +21,7 @@ for (const mode of ["embedded", "postgres"]) {
       const codes = await invites(open(), ["bravo", "alpha"]);
       let db = open();
       await db.exec(
-        "DROP TABLE task_occurrence_states,task_series,inbox_items; ALTER TABLE tasks DROP COLUMN details; DELETE FROM schema_migrations WHERE name>='005.sql'",
+        "DROP TABLE task_occurrence_states,task_series_revisions,task_series,inbox_items; ALTER TABLE tasks DROP COLUMN details; DELETE FROM schema_migrations WHERE name>='005.sql'",
       );
       const owner = key();
       await db.query(
