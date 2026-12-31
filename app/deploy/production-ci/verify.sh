@@ -19,6 +19,7 @@ ingress=sirius-life-ingress
 caddy=sirius-life-ci-caddy
 browser=sirius-life-ci-browser
 regression=sirius-life-ci-regression
+wire_client=sirius-life-ci-wire-client
 builder=life-production-ci-bounded
 caddy_image=caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 dc() { docker compose -p sirius-life-production -f deploy/production.compose.yaml --profile production --profile jobs "$@"; }
@@ -28,23 +29,25 @@ owner() { dc exec -T db sh -ec 'export PGPASSWORD="$(cat /run/secrets/migrator)"
 for name in "$client_net" "$ingress"; do
   if docker network inspect "$name" >/dev/null 2>&1; then echo 'CI network already exists'; exit 1; fi
 done
-for name in "$caddy" "$browser" "$regression"; do
+for name in "$caddy" "$browser" "$regression" "$wire_client"; do
   if docker container inspect "$name" >/dev/null 2>&1; then echo 'CI container already exists'; exit 1; fi
 done
 if docker volume inspect sirius-life-production_prod_pgdata >/dev/null 2>&1; then echo 'CI volume already exists'; exit 1; fi
 mkdir -m 0700 "$LIFE_PROD_SECRET_DIR"
 # Fail closed on overlap with actual host routes or any Docker network.
 ip -j route > "$LIFE_PROD_SECRET_DIR/routes.json"
+ip -j -6 route > "$LIFE_PROD_SECRET_DIR/routes6.json"
 docker network ls -q | xargs -r docker network inspect > "$LIFE_PROD_SECRET_DIR/networks.json"
-python3 deploy/production-ci/networks.py "$LIFE_PROD_SECRET_DIR/routes.json" "$LIFE_PROD_SECRET_DIR/networks.json"
-rm "$LIFE_PROD_SECRET_DIR/routes.json" "$LIFE_PROD_SECRET_DIR/networks.json"
-ingress_created=0 client_created=0 builder_created=0 caddy_created=0 browser_created=0 regression_created=0 composition_created=0
+python3 deploy/production-ci/networks.py "$LIFE_PROD_SECRET_DIR/routes.json" "$LIFE_PROD_SECRET_DIR/networks.json" "$LIFE_PROD_SECRET_DIR/routes6.json"
+rm "$LIFE_PROD_SECRET_DIR/routes.json" "$LIFE_PROD_SECRET_DIR/routes6.json" "$LIFE_PROD_SECRET_DIR/networks.json"
+ingress_created=0 client_created=0 builder_created=0 caddy_created=0 browser_created=0 regression_created=0 wire_client_created=0 composition_created=0
 restore_grant_pending=0
 restart_control=""
 cleanup() {
   local error=$?
   trap - EXIT INT TERM
   (( regression_created == 0 )) || docker rm -f "$regression" >/dev/null 2>&1 || error=1
+  (( wire_client_created == 0 )) || docker rm -f "$wire_client" >/dev/null 2>&1 || error=1
   (( browser_created == 0 )) || docker rm -f "$browser" >/dev/null 2>&1 || error=1
   if [[ -n "$restart_control" ]]; then
     rm -f -- "$restart_control"/{stopped,started,.stopped.tmp,.started.tmp} || error=1
@@ -184,6 +187,9 @@ run_regression journal 1 api/journal.test.ts
 run_regression inbox 1 api/inbox.test.ts
 run_regression edge 6 deploy/production-edge.test.mjs
 echo 'All 18 mapped local regression cases PASS'
+# Additional exact reviewed raw wire suite, independent of the existing shards.
+. deploy/production-ci/edge-acceptance.inc
+run_edge_wire
 
 # Ephemeral, separate synthetic credential material. No values emitted.
 for role in admin migrator app issuer; do
@@ -202,7 +208,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
 chown root:1000 "$LIFE_PROD_SECRET_DIR/"{tls_key,certificate}; chmod 0440 "$LIFE_PROD_SECRET_DIR/"{tls_key,certificate}
 docker network create --internal --subnet 172.29.42.0/24 "$ingress" >/dev/null
 ingress_created=1
-docker network create --internal --subnet 172.29.43.0/24 "$client_net" >/dev/null
+docker network create --internal --ipv6 --subnet 172.29.43.0/24 --subnet fd42:43::/64 "$client_net" >/dev/null
 client_created=1
 dc config -q
 dc config --format json | python3 deploy/production-ci/compose-check.py
@@ -277,9 +283,10 @@ caddy_mounts=(
 caddy_security=(--read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --pids-limit 64 --memory 128m --memory-swap 128m --cpus .25)
 docker run --rm --network none "${caddy_security[@]}" "${caddy_mounts[@]}" --entrypoint caddy "$caddy_image" validate --config /etc/caddy/Caddyfile --adapter caddyfile
 docker run --rm --network none "${caddy_security[@]}" "${caddy_mounts[@]}" --entrypoint caddy "$caddy_image" adapt --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
-docker run -d --name "$caddy" "${caddy_security[@]}" "${caddy_mounts[@]}" --network "$client_net" --ip 172.29.43.2 --network-alias life.example.test --entrypoint caddy "$caddy_image" run --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+docker run -d --name "$caddy" "${caddy_security[@]}" "${caddy_mounts[@]}" --network "$client_net" --ip 172.29.43.2 --ip6 fd42:43::2 --network-alias life.example.test --entrypoint caddy "$caddy_image" run --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
 caddy_created=1
 docker network connect --ip "$LIFE_CADDY_PEER" "$ingress" "$caddy"
+check_caddy_isolation
 # Actual client IP tested using hashed auth limit bucket from this separately addressed client.
 input="$LIFE_PROD_SECRET_DIR/browser-input"
 status="$LIFE_PROD_SECRET_DIR/browser-status"
@@ -311,7 +318,7 @@ publish_restart_marker() {
   rm -- "$tmp"
 }
 browser_created=1
-docker run --name "$browser" --network "$client_net" --ip 172.29.43.10 --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --group-add 1000 --pids-limit 150 --memory 768m --memory-swap 768m --cpus .75 --shm-size 128m --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m -e HOME=/tmp \
+docker run --name "$browser" --network "$client_net" --ip 172.29.43.10 --add-host life.example.test:172.29.43.2 --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --group-add 1000 --pids-limit 150 --memory 768m --memory-swap 768m --cpus .75 --shm-size 128m --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m -e HOME=/tmp \
  --mount "type=bind,src=$CI_SOURCE/app/deploy/production-ci/browser.mjs,dst=/life/deploy/production-browser-ci.mjs,readonly" \
  --mount "type=bind,src=$LIFE_PROD_SECRET_DIR/certificate,dst=/run/life-caddy/certificate,readonly" \
  --mount "type=bind,src=$restart_control,dst=/run/life-restart-control,readonly" \
@@ -386,6 +393,9 @@ until [[ "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = healthy && "$
   sleep 1
 done
 capacity 900 8 3 && (( SECONDS < limit )) || { echo 'Production recovery exceeded bounds'; browser_failure; exit 1; }
+# Four distinct raw synthetic clients run sequentially within one auth window.
+# Keep the original synthetic proof/invite log scan below after all wire probes.
+run_caddy_wire
 docker logs "$caddy" > "$LIFE_PROD_SECRET_DIR/caddy.log" 2>&1
 docker logs "$(dc ps -q web)" > "$LIFE_PROD_SECRET_DIR/web.log" 2>&1
 docker logs "$(dc ps -q edge)" > "$LIFE_PROD_SECRET_DIR/edge.log" 2>&1

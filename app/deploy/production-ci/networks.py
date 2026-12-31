@@ -1,7 +1,8 @@
 """Check all fixed synthetic subnets against actual runner routes + Docker network ranges."""
 import ipaddress, json, sys
 ranges = [ipaddress.ip_network(f"172.29.{i}.0/24") for i in (40,41,42,43)]
-routes = json.load(open(sys.argv[1]))
+ranges.append(ipaddress.ip_network("fd42:43::/64"))
+routes = json.load(open(sys.argv[1])) + json.load(open(sys.argv[3]))
 networks = json.load(open(sys.argv[2]))
 others = []
 for r in routes:

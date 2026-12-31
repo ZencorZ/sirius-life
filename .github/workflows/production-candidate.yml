@@ -17,6 +17,8 @@ jobs:
       LIFE_REVISION: ${{ github.sha }}
       REVIEWED_STAGE: e733cf57329375290a56c70062e7a0452ae183f7
       REVIEWED_STAGE_TREE: cba054a8ad21b6d4c69e6ead70412a0f82b22a0c
+      REVIEWED_SMOKE: 904ecb1554ec9600d0ae3c7d1fbc458173d79b2e
+      REVIEWED_SMOKE_TREE: 720733c2dbc29acbe4bcb17cb5e501b985b51568
       CONTROL_IMAGE: node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
     steps:
       - name: Initialize dedicated runner paths
@@ -45,15 +47,18 @@ jobs:
           git -C "$CI_SOURCE" merge-base --is-ancestor "$LIFE_REVISION" "origin/${GITHUB_REF#refs/heads/}"
           git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_STAGE" "$LIFE_REVISION"
           test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_STAGE^{tree}")" = "$REVIEWED_STAGE_TREE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_SMOKE" "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_SMOKE^{tree}")" = "$REVIEWED_SMOKE_TREE"
           git -C "$CI_SOURCE" checkout --detach "$LIFE_REVISION"
           test "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION"
           test -z "$(git -C "$CI_SOURCE" status --porcelain)"
           git -C "$CI_SOURCE" diff --name-only "$REVIEWED_STAGE" "$LIFE_REVISION" | while IFS= read -r file; do
             case "$file" in
-              .github/workflows/production-candidate.yml|app/deploy/production-ci/verify.sh|app/deploy/production-ci/networks.py|app/deploy/production-ci/compose-check.py|app/deploy/production-ci/inspect-check.py|app/deploy/production-ci/browser.mjs|app/deploy/production-ci/Caddyfile|app/deploy/production-ci/README.md|app/deploy/production-ci/restore-toc.py) ;;
+              .github/workflows/production-candidate.yml|app/deploy/production-ci/verify.sh|app/deploy/production-ci/networks.py|app/deploy/production-ci/compose-check.py|app/deploy/production-ci/inspect-check.py|app/deploy/production-ci/browser.mjs|app/deploy/production-ci/Caddyfile|app/deploy/production-ci/README.md|app/deploy/production-ci/restore-toc.py|app/deploy/production-ci/edge-acceptance.inc|app/deploy/production-ci/check-reviewed-acceptance.sh|app/deploy/production-data-ci/README.md|app/deploy/production-data-ci/archive.mjs|app/deploy/production-data-ci/archive.test.mjs|app/deploy/production-data-ci/fixture.test.ts|app/deploy/production-data-ci/legacy-seed.sql|app/deploy/production-data-ci/post-upgrade-seed.sql|app/deploy/production-data-ci/verify.sh|app/deploy/production-edge-acceptance/README.md|app/deploy/production-edge-acceptance/caddy-wire.mjs|app/deploy/production-edge-acceptance/check-buckets-before.sql|app/deploy/production-edge-acceptance/check-buckets.sql|app/deploy/production-edge-acceptance/check-canaries.py|app/deploy/production-edge-acceptance/edge-wire.test.mjs) ;;
               *) echo "Unexpected candidate delta" >&2; exit 1 ;;
             esac
           done
+          (cd "$CI_SOURCE" && sh app/deploy/production-ci/check-reviewed-acceptance.sh)
           docker version
           docker compose version
           docker buildx version
@@ -178,6 +183,8 @@ jobs:
       LIFE_REVISION: ${{ github.sha }}
       REVIEWED_PRODUCTION: e733cf57329375290a56c70062e7a0452ae183f7
       REVIEWED_PRODUCTION_TREE: cba054a8ad21b6d4c69e6ead70412a0f82b22a0c
+      REVIEWED_SMOKE: 904ecb1554ec9600d0ae3c7d1fbc458173d79b2e
+      REVIEWED_SMOKE_TREE: 720733c2dbc29acbe4bcb17cb5e501b985b51568
     steps:
       - name: Fetch exact reviewed production source and CI-only delta
         shell: bash
@@ -195,15 +202,18 @@ jobs:
           git -C "$CI_SOURCE" merge-base --is-ancestor "$LIFE_REVISION" origin/feature/11-production-preview
           git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_PRODUCTION" "$LIFE_REVISION"
           test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_PRODUCTION^{tree}")" = "$REVIEWED_PRODUCTION_TREE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_SMOKE" "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_SMOKE^{tree}")" = "$REVIEWED_SMOKE_TREE"
           git -C "$CI_SOURCE" checkout --detach "$LIFE_REVISION"
           test "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION"
           test -z "$(git -C "$CI_SOURCE" status --porcelain)"
           git -C "$CI_SOURCE" diff --name-only "$REVIEWED_PRODUCTION" "$LIFE_REVISION" | while IFS= read -r file; do
             case "$file" in
-              .github/workflows/production-candidate.yml|app/deploy/production-ci/verify.sh|app/deploy/production-ci/networks.py|app/deploy/production-ci/compose-check.py|app/deploy/production-ci/inspect-check.py|app/deploy/production-ci/browser.mjs|app/deploy/production-ci/Caddyfile|app/deploy/production-ci/README.md|app/deploy/production-ci/restore-toc.py) ;;
+              .github/workflows/production-candidate.yml|app/deploy/production-ci/verify.sh|app/deploy/production-ci/networks.py|app/deploy/production-ci/compose-check.py|app/deploy/production-ci/inspect-check.py|app/deploy/production-ci/browser.mjs|app/deploy/production-ci/Caddyfile|app/deploy/production-ci/README.md|app/deploy/production-ci/restore-toc.py|app/deploy/production-ci/edge-acceptance.inc|app/deploy/production-ci/check-reviewed-acceptance.sh|app/deploy/production-data-ci/README.md|app/deploy/production-data-ci/archive.mjs|app/deploy/production-data-ci/archive.test.mjs|app/deploy/production-data-ci/fixture.test.ts|app/deploy/production-data-ci/legacy-seed.sql|app/deploy/production-data-ci/post-upgrade-seed.sql|app/deploy/production-data-ci/verify.sh|app/deploy/production-edge-acceptance/README.md|app/deploy/production-edge-acceptance/caddy-wire.mjs|app/deploy/production-edge-acceptance/check-buckets-before.sql|app/deploy/production-edge-acceptance/check-buckets.sql|app/deploy/production-edge-acceptance/check-canaries.py|app/deploy/production-edge-acceptance/edge-wire.test.mjs) ;;
               *) echo "Unexpected candidate delta" >&2; exit 1 ;;
             esac
           done
+          (cd "$CI_SOURCE" && sh app/deploy/production-ci/check-reviewed-acceptance.sh)
           printf 'CI_SOURCE=%s\n' "$CI_SOURCE" >> "$GITHUB_ENV"
           docker version
           docker compose version
@@ -217,3 +227,83 @@ jobs:
             bash deploy/production-ci/verify.sh
           test -z "$(docker ps -q --filter label=com.docker.compose.project=sirius-life-production)"
           test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+
+
+  production-data:
+    needs: production-shape
+    if: github.repository == 'ZencorZ/sirius-life' && github.event_name == 'push' && github.ref == 'refs/heads/feature/11-production-preview'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      LIFE_REVISION: ${{ github.sha }}
+      REVIEWED_PRODUCTION: e733cf57329375290a56c70062e7a0452ae183f7
+      REVIEWED_PRODUCTION_TREE: cba054a8ad21b6d4c69e6ead70412a0f82b22a0c
+      REVIEWED_SMOKE: 904ecb1554ec9600d0ae3c7d1fbc458173d79b2e
+      REVIEWED_SMOKE_TREE: 720733c2dbc29acbe4bcb17cb5e501b985b51568
+    steps:
+      - name: Fetch exact reviewed production source and CI-only data delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = ZencorZ/sirius-life
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/feature/11-production-preview
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          [[ "$LIFE_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$LIFE_REVISION" = "$GITHUB_SHA"
+          test "$(uname -m)" = x86_64
+          export CI_SOURCE="$RUNNER_TEMP/life-production-data-source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git clone --no-tags --single-branch --branch feature/11-production-preview https://github.com/ZencorZ/sirius-life.git "$CI_SOURCE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$LIFE_REVISION" origin/feature/11-production-preview
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_PRODUCTION" "$LIFE_REVISION"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_SMOKE" "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_PRODUCTION^{tree}")" = "$REVIEWED_PRODUCTION_TREE"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_SMOKE^{tree}")" = "$REVIEWED_SMOKE_TREE"
+          git -C "$CI_SOURCE" checkout --detach "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION"
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          git -C "$CI_SOURCE" diff --name-only "$REVIEWED_PRODUCTION" "$LIFE_REVISION" | while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/production-candidate.yml|app/deploy/production-ci/verify.sh|app/deploy/production-ci/networks.py|app/deploy/production-ci/compose-check.py|app/deploy/production-ci/inspect-check.py|app/deploy/production-ci/browser.mjs|app/deploy/production-ci/Caddyfile|app/deploy/production-ci/README.md|app/deploy/production-ci/restore-toc.py|app/deploy/production-ci/edge-acceptance.inc|app/deploy/production-ci/check-reviewed-acceptance.sh|app/deploy/production-data-ci/README.md|app/deploy/production-data-ci/archive.mjs|app/deploy/production-data-ci/archive.test.mjs|app/deploy/production-data-ci/fixture.test.ts|app/deploy/production-data-ci/legacy-seed.sql|app/deploy/production-data-ci/post-upgrade-seed.sql|app/deploy/production-data-ci/verify.sh|app/deploy/production-edge-acceptance/README.md|app/deploy/production-edge-acceptance/caddy-wire.mjs|app/deploy/production-edge-acceptance/check-buckets-before.sql|app/deploy/production-edge-acceptance/check-buckets.sql|app/deploy/production-edge-acceptance/check-canaries.py|app/deploy/production-edge-acceptance/edge-wire.test.mjs) ;;
+              *) echo "Unexpected candidate delta" >&2; exit 1 ;;
+            esac
+          done
+          (cd "$CI_SOURCE" && sh app/deploy/production-ci/check-reviewed-acceptance.sh)
+          printf 'CI_SOURCE=%s\n' "$CI_SOURCE" >> "$GITHUB_ENV"
+          docker version
+          docker buildx version
+      - name: Actual synthetic populated 005 upgrade and independent encrypted recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CI_SOURCE/app"
+          log="$RUNNER_TEMP/life-data-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.log"
+          # Root only reads this checkout. Prevent Git's optional index refresh
+          # from changing its runner ownership under the helper's private umask.
+          index_identity() { stat -c '%u:%a' "$CI_SOURCE/.git/index"; }
+          if ! before=$(index_identity) || [[ "${before%%:*}" != "$(id -u)" ]]; then
+            echo 'Data QA checkout index is not runner-owned' >&2; exit 1
+          fi
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,LIFE_REVISION,RUNNER_TEMP,CI_SOURCE \
+            env GIT_OPTIONAL_LOCKS=0 timeout -k 30 1800 bash deploy/production-data-ci/verify.sh | tee "$log"
+          grep -qx 'PRODUCTION_DATA_SYNTHETIC_PASS (local ephemeral encrypted backup, not off-host proof or release)' "$log"
+          if ! after=$(index_identity) || [[ "$after" != "$before" ]]; then
+            echo 'Data QA checkout index ownership or mode changed' >&2; exit 1
+          fi
+          # Capture exit status before inspecting output. A failed observer must
+          # not be misread as an empty resource list or clean worktree.
+          empty_query() {
+            local result
+            if ! result=$("$@" 2>/dev/null); then
+              echo 'Data QA final observation failed' >&2; return 1
+            fi
+            if [[ -n "$result" ]]; then
+              echo 'Data QA final observation was not empty' >&2; return 1
+            fi
+          }
+          label="io.sirius-life.data-ci=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          empty_query docker ps -aq --filter "label=$label"
+          empty_query docker network ls -q --filter "label=$label"
+          empty_query docker volume ls -q --filter "label=$label"
+          empty_query git -C "$CI_SOURCE" status --porcelain
+          # No production/staging artifact, off-host or deployment action.
