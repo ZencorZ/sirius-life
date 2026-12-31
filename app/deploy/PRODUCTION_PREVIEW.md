@@ -91,6 +91,11 @@ life.example.test {
         request_header -X-Forwarded-*
         header Strict-Transport-Security "max-age=31536000"
         reverse_proxy 172.29.42.2:8081 {
+            # Bound only Life's private upstream; do not change shared Caddy server settings.
+            transport http {
+                dial_timeout 3s
+                response_header_timeout 18s
+            }
             header_up Host life.example.test
             header_up -X-Forwarded-Host
             header_up X-Forwarded-Proto https
@@ -109,6 +114,11 @@ survive. The edge independently rejects wrong peer/Host/proto/Origin, duplicate 
 headers, absolute URLs and unauthorized paths, normalizes one actual client IP and adds
 its private proof. Backend verifies exact edge address + proof + Host/Origin/TLS forwarding.
 Reject malformed request framing, header/body excess, long connections and direct HTTP.
+The Life site alone limits private upstream dialing to 3s and response header waiting
+to 18s, ahead of the edge's existing 20s absolute request deadline. Do not change global
+server timeouts, other sites or Finance. Verify bounded failure during a genuinely stopped
+Life backend through both CA-validated HTTPS clients and subsequent browser recovery;
+never treat a client timeout itself as proof of gateway failure.
 No credentials, cookies, tokens, proof, request body, sensitive query fields or raw
 diagnostics in access/debug logs. Validate that the actual Caddy log policy does not expose
 these fields, without modifying Finance's unrelated logging configuration.
