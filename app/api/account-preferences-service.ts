@@ -16,20 +16,23 @@ import {
 import { searchInput, searchOutput, type SearchPage } from "../contracts/search";
 import { search } from "./search";
 import { digest } from "./tokens";
+import { authorized, record, type Actor } from "./task-service";
 
 // Only modules implemented in this development UI. The habits foundation is
 // not yet a user-visible capability. Runtime integration selects an explicitly
 // verified server-side capability list; a user request never supplies it.
 export const devPreferenceModules = Object.freeze(["tasks", "journal"] as const);
 
-type PreferencesRead = {
+export const preferenceScopes = ["preferences:read", "preferences:write"] as const;
+
+export type PreferencesRead = {
   preferences: AccountPreferences;
   available_modules: PreferenceModule[];
   navigation: PreferencesNavigation;
 };
 type PreferenceSearch = { preferences_version: number; page: SearchPage };
 type Saved = Extract<PreferencesPatchResult, { status: "changed" | "unchanged" }>;
-type WriteOutcome = PreferencesPatchResult | 400 | 403 | 409;
+export type WriteOutcome = PreferencesPatchResult | 400 | 403 | 409;
 
 async function lockOwner(tx: Sql, owner: string) {
   const active = await tx.query(
@@ -159,12 +162,7 @@ export class AccountPreferencesService {
     if (!owner.success) return 403;
     return this.db.transaction(async (tx) => {
       if (!(await lockOwner(tx, owner.data))) return 403;
-      const { preferences } = await current(tx, owner.data);
-      return {
-        preferences,
-        available_modules: [...this.availableModules],
-        navigation: preferencesNavigation(preferences, this.availableModules),
-      };
+      return this.readCurrent(tx, owner.data);
     });
   }
 
@@ -182,6 +180,64 @@ export class AccountPreferencesService {
     return this.db.transaction(async (tx) => {
       if (!(await lockOwner(tx, owner.data))) return 403;
       return write(tx, owner.data, command, this.availableModules);
+    });
+  }
+
+  private async readCurrent(tx: Sql, owner: string): Promise<PreferencesRead> {
+    const { preferences } = await current(tx, owner);
+    return {
+      preferences,
+      available_modules: [...this.availableModules],
+      navigation: preferencesNavigation(preferences, this.availableModules),
+    };
+  }
+
+  // The token's scopes are only the upper bound. Recheck the live grant and
+  // active owner in the SAME transaction as the preference read/write, even
+  // on exact receipt replay. A grant revoked or narrowed since tool discovery
+  // cannot reveal or alter preferences. Audit only a currently valid grant.
+  async mcpRead(actor: Actor): Promise<PreferencesRead | 403> {
+    if (process.env.NODE_ENV === "production") return 403;
+    return this.db.transaction(async (tx) => {
+      const grant = await authorized(tx, actor), scope = preferenceScopes[0];
+      if (!grant) return 403;
+      if (!grant.scopes.includes(scope) || !actor.permissions.includes(scope)) {
+        await record(tx, actor, "preferences_get", "forbidden");
+        return 403;
+      }
+      if (!(await lockOwner(tx, actor.owner))) return 403;
+      const result = await this.readCurrent(tx, actor.owner);
+      await record(tx, actor, "preferences_get", "ok");
+      return result;
+    });
+  }
+
+  async mcpPatch(actor: Actor, input: unknown): Promise<WriteOutcome> {
+    if (process.env.NODE_ENV === "production") return 403;
+    let command: PreferencesPatch;
+    try {
+      command = parsePreferencesPatch(input);
+    } catch (error) {
+      if (error instanceof TypeError) return 400;
+      throw error;
+    }
+    return this.db.transaction(async (tx) => {
+      const grant = await authorized(tx, actor), scope = preferenceScopes[1];
+      if (!grant) return 403;
+      if (!grant.scopes.includes(scope) || !actor.permissions.includes(scope)) {
+        await record(tx, actor, "preferences_patch", "forbidden", undefined, command.key);
+        return 403;
+      }
+      if (!(await lockOwner(tx, actor.owner))) return 403;
+      const result = await write(tx, actor.owner, command, this.availableModules);
+      await record(
+        tx, actor, "preferences_patch",
+        typeof result === "number" ? String(result) : result.status,
+        undefined, command.key, command.version,
+        typeof result !== "number" && "preferences" in result
+          ? result.preferences.version : undefined,
+      );
+      return result;
     });
   }
 
