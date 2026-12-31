@@ -5,14 +5,20 @@ import { inboxRoutes } from "./inbox";
 import { journalRoutes } from "./journal";
 import { auth, identity } from "./auth";
 import Fastify from "fastify";
-import { embedded, type Database } from "./database";
+import { embedded, isProductionConnection, type Database } from "./database";
+import { isProductionConfig, type ProductionConfig } from "./production-config";
 import { migrate } from "./migrations";
 import { z } from "zod";
 import { command } from "@life/contracts";
 import { TaskService } from "./task-service";
 import { access } from "./access";
-export async function server(path?: string | Database, proxy?: ProxyProfile) {
-  if (process.env.NODE_ENV === "production") throw Error("Dev only");
+export async function server(path?: string | Database, proxy?: ProxyProfile, production?: ProductionConfig) {
+  if (process.env.NODE_ENV === "production" &&
+      (!isProductionConfig(production) || production.command !== "serve" ||
+       !production.proxy || proxy !== production.proxy || !isProductionConnection(path, production)))
+    throw Error("Validated secure production preview required");
+  if (production && process.env.NODE_ENV !== "production")
+    throw Error("Unexpected production configuration");
   if (proxy && typeof path !== "object") throw Error("Database required");
   const db = typeof path === "object" ? path : embedded(path);
 

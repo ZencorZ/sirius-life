@@ -1,0 +1,180 @@
+# Candidate only; approved production gate + independent Linux/Caddy acceptance required.
+name: sirius-life-production
+x-common: &common
+  profiles: [production]
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  pids_limit: 100
+  logging:
+    driver: json-file
+    options: {max-size: "5m", max-file: "3"}
+  stop_grace_period: 30s
+x-settings: &settings
+  NODE_ENV: production
+  LIFE_MODE: secure-production
+  LIFE_BIND_HOST: ${LIFE_WEB_BIND:?verified web address required}
+  LIFE_PORT: "8080"
+  LIFE_PG_HOST: ${LIFE_DB_BIND:?verified database address required}
+  LIFE_PG_PORT: "5432"
+  LIFE_PG_DATABASE: life_prod
+  LIFE_PG_USER: life_prod_app
+  LIFE_PG_PASSWORD_FILE: /run/secrets/app
+  LIFE_WEB_ORIGIN: ${LIFE_WEB_ORIGIN:?verified canonical HTTPS origin required}
+  LIFE_TRUSTED_PROXY: ${LIFE_EDGE_WEB_PEER:?verified private edge address required}
+  LIFE_MCP_ENABLED: "false"
+  LIFE_RELEASE_FILE: /run/secrets/release
+  LIFE_REVISION: ${LIFE_REVISION:?verified immutable image revision required}
+  LIFE_DEPLOYMENT_ID: ${LIFE_DEPLOYMENT_ID:?independent deployment marker required}
+x-app: &app
+  <<: *common
+  image: sirius-life-production:${LIFE_REVISION:?verified immutable image revision required}
+  pull_policy: never
+  user: "1000:1000"
+  group_add: ["999"]
+  networks: [database]
+  depends_on:
+    db: {condition: service_healthy}
+  mem_limit: 512m
+  memswap_limit: 512m
+  cpus: 0.75
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+  environment: *settings
+  secrets: [app, release]
+services:
+  db:
+    <<: *common
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+    user: "999:999"
+    networks:
+      database:
+        ipv4_address: ${LIFE_DB_BIND:?required}
+    mem_limit: 640m
+    memswap_limit: 640m
+    cpus: 0.75
+    shm_size: 128m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+      - /var/run/postgresql:rw,uid=999,gid=999,mode=0770
+    volumes:
+      - prod_pgdata:/var/lib/postgresql
+      - ./production-bootstrap.sql:/docker-entrypoint-initdb.d/10-life.sql:ro
+    environment:
+      POSTGRES_USER: life_prod_admin
+      POSTGRES_DB: life_prod
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+      LIFE_DEPLOYMENT_ID: ${LIFE_DEPLOYMENT_ID:?required}
+    secrets: [admin, migrator, app, issuer]
+    command: ["postgres","-c","listen_addresses=127.0.0.1,${LIFE_DB_BIND:?required}","-c","max_connections=32","-c","shared_buffers=96MB"]
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$$(cat /run/secrets/app) psql -X -h 127.0.0.1 -U life_prod_app -d life_prod -Atqc 'select 1' | grep -qx 1"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+  migrate:
+    <<: *app
+    profiles: [jobs]
+    environment:
+      <<: *settings
+      LIFE_PG_USER: life_prod_migrator
+      LIFE_PG_PASSWORD_FILE: /run/secrets/migrator
+    secrets: [migrator, release]
+    command: ["migrate"]
+  check:
+    <<: *app
+    profiles: [jobs]
+    command: ["check-schema"]
+  delivery:
+    <<: *app
+    profiles: [jobs]
+    environment:
+      <<: *settings
+      LIFE_PG_USER: life_prod_issuer
+      LIFE_PG_PASSWORD_FILE: /run/secrets/issuer
+      LIFE_DELIVERY_DIR: /delivery
+    secrets: [issuer, release]
+    volumes:
+      - type: bind
+        source: ${LIFE_PROD_SECRET_DIR:?required}/delivery
+        target: /delivery
+        bind: {create_host_path: false}
+    command: ["admin","invite"]
+  web:
+    <<: *app
+    networks:
+      database: {}
+      web:
+        ipv4_address: ${LIFE_WEB_BIND:?required}
+    environment:
+      <<: *settings
+      LIFE_PROXY_SECRET_FILE: /run/secrets/proof
+    secrets: [app, release, proof]
+    healthcheck:
+      test: ["CMD","node","--input-type=module","-e","if ((await fetch('http://'+process.env.LIFE_BIND_HOST+':8080/health/ready')).status !== 403) process.exit(1)"]
+      interval: 15s
+      timeout: 6s
+      retries: 4
+  edge:
+    <<: *common
+    image: sirius-life-production-edge:${LIFE_REVISION:?required}
+    pull_policy: never
+    user: "1000:1000"
+    group_add: ["999"]
+    networks:
+      web:
+        ipv4_address: ${LIFE_EDGE_WEB_PEER:?required}
+      ingress:
+        ipv4_address: ${LIFE_EDGE_BIND:?required}
+    depends_on:
+      web: {condition: service_healthy}
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.25
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+    environment:
+      NODE_ENV: production
+      LIFE_EDGE_MODE: private-production
+      LIFE_EDGE_BIND: ${LIFE_EDGE_BIND:?required}
+      LIFE_EDGE_CADDY_PEER: ${LIFE_CADDY_PEER:?required}
+      LIFE_EDGE_WEB_PEER: ${LIFE_EDGE_WEB_PEER:?required}
+      LIFE_EDGE_WEB: ${LIFE_WEB_BIND:?required}
+      LIFE_WEB_ORIGIN: ${LIFE_WEB_ORIGIN:?required}
+      LIFE_PROXY_SECRET_FILE: /run/secrets/proof
+    secrets: [proof]
+    healthcheck:
+      test: ["CMD","node","production-edge.mjs","check"]
+      interval: 15s
+      timeout: 12s
+      retries: 4
+networks:
+  database:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${LIFE_DB_SUBNET:?verified unused private /24 required}
+  web:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${LIFE_WEB_SUBNET:?verified unused private /24 required}
+  ingress:
+    # Created separately as an internal, Life-only network. Live Caddy may join
+    # only after the actual Finance baseline and exact network inspection.
+    external: true
+    name: sirius-life-ingress
+volumes:
+  prod_pgdata: {}
+secrets:
+  issuer:
+    file: ${LIFE_PROD_SECRET_DIR:?absolute outside repository}/issuer
+  proof:
+    file: ${LIFE_PROD_SECRET_DIR:?required}/proof
+  release:
+    file: ${LIFE_PROD_SECRET_DIR:?required}/release
+  admin:
+    file: ${LIFE_PROD_SECRET_DIR:?required}/admin
+  migrator:
+    file: ${LIFE_PROD_SECRET_DIR:?required}/migrator
+  app:
+    file: ${LIFE_PROD_SECRET_DIR:?required}/app

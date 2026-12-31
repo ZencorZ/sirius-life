@@ -1,0 +1,38 @@
+{
+ admin off
+}
+life.example.test {
+ tls /run/life-caddy/certificate /run/life-caddy/tls_key
+ route {
+  @http1 protocol http/1.1
+  header @http1 {
+   Connection close
+   defer
+  }
+  @http10 protocol http/1.0
+  header @http10 {
+   Connection close
+   defer
+  }
+  @wrong expression `{http.request.tls.server_name} != "life.example.test" || {http.request.host} != "life.example.test" || {http.request.scheme} != "https"`
+  respond @wrong 403
+  @internal path /health /health/* /admin /admin/* /api/admin /api/admin/* /api/access /api/access/* /mcp /mcp/*
+  respond @internal 404
+  request_header -Forwarded
+  request_header -X-Real-IP
+  request_header -X-Life-Proxy
+  request_header -X-Forwarded-*
+  header Strict-Transport-Security "max-age=31536000"
+  reverse_proxy 172.29.42.2:8081 {
+   # Identical private upstream bound in the reviewed Life-only runbook site.
+   transport http {
+    dial_timeout 3s
+    response_header_timeout 18s
+   }
+   header_up Host life.example.test
+   header_up -X-Forwarded-Host
+   header_up X-Forwarded-Proto https
+   header_up X-Forwarded-For {http.request.remote.host}
+  }
+ }
+}

@@ -1,0 +1,309 @@
+name: Synthetic production shape gate (no release)
+
+# Owner-controlled candidate branches only. No PR/fork or arbitrary-ref triggers.
+on:
+  push:
+    branches: [feature/11-production-preview]
+
+permissions:
+  contents: read
+
+jobs:
+  staging:
+    if: github.repository == 'ZencorZ/sirius-life' && github.event_name == 'push' && github.ref == 'refs/heads/feature/11-production-preview'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      LIFE_REVISION: ${{ github.sha }}
+      REVIEWED_STAGE: e72aadc4b7edd406acf1e305c1b655ae9414fdf0
+      REVIEWED_STAGE_TREE: 8a814400e8a34a61c44e8e76a5a5226e1425f0e0
+      REVIEWED_SMOKE: 904ecb1554ec9600d0ae3c7d1fbc458173d79b2e
+      REVIEWED_SMOKE_TREE: 720733c2dbc29acbe4bcb17cb5e501b985b51568
+      CONTROL_IMAGE: node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
+    steps:
+      - name: Initialize dedicated runner paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'CI_SOURCE=%s/life-ci-source-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          printf 'CI_OUTPUT=%s/life-ci-output-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          printf 'LIFE_SECRET_DIR=%s/life-ci-secrets-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          printf 'CI_CONTROL_LABEL=%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+
+      - name: Fetch and verify exact candidate commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = ZencorZ/sirius-life
+          test "$GITHUB_EVENT_NAME" = push
+          case "$GITHUB_REF" in
+            refs/heads/feature/11-production-preview) ;;
+            *) exit 2 ;;
+          esac
+          [[ "$LIFE_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$LIFE_REVISION" = "$GITHUB_SHA"
+          test "$(uname -m)" = x86_64
+          git clone --no-tags --single-branch --branch "${GITHUB_REF#refs/heads/}" https://github.com/ZencorZ/sirius-life.git "$CI_SOURCE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$LIFE_REVISION" "origin/${GITHUB_REF#refs/heads/}"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_STAGE" "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_STAGE^{tree}")" = "$REVIEWED_STAGE_TREE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_SMOKE" "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_SMOKE^{tree}")" = "$REVIEWED_SMOKE_TREE"
+          git -C "$CI_SOURCE" checkout --detach "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION"
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          git -C "$CI_SOURCE" diff --name-only "$REVIEWED_STAGE" "$LIFE_REVISION" | while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/production-candidate.yml|app/deploy/production-ci/verify.sh|app/deploy/production-ci/networks.py|app/deploy/production-ci/compose-check.py|app/deploy/production-ci/inspect-check.py|app/deploy/production-ci/browser.mjs|app/deploy/production-ci/Caddyfile|app/deploy/production-ci/Caddyfile.wire|app/deploy/production-ci/README.md|app/deploy/production-ci/restore-toc.py|app/deploy/production-ci/edge-acceptance.inc|app/deploy/production-ci/check-reviewed-acceptance.sh|app/deploy/production-data-ci/README.md|app/deploy/production-data-ci/archive.mjs|app/deploy/production-data-ci/archive.test.mjs|app/deploy/production-data-ci/fixture.test.ts|app/deploy/production-data-ci/legacy-seed.sql|app/deploy/production-data-ci/post-upgrade-seed.sql|app/deploy/production-data-ci/verify.sh|app/deploy/production-edge-acceptance/README.md|app/deploy/production-edge-acceptance/caddy-wire.mjs|app/deploy/production-edge-acceptance/check-buckets-before.sql|app/deploy/production-edge-acceptance/check-buckets.sql|app/deploy/production-edge-acceptance/check-canaries.py|app/deploy/production-edge-acceptance/edge-wire.test.mjs) ;;
+              *) echo "Unexpected candidate delta" >&2; exit 1 ;;
+            esac
+          done
+          (cd "$CI_SOURCE" && sh app/deploy/production-ci/check-reviewed-acceptance.sh)
+          docker version
+          docker compose version
+          docker buildx version
+
+      - name: Provision temporary synthetic isolated staging files
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 0700 "$LIFE_SECRET_DIR"
+          # Local ephemeral runner only, never repository, artifact or VPS.
+          for role in admin migrator app issuer; do
+            sudo sh -ec 'umask 077; set -C; openssl rand -hex 32 > "$1"; chown root:999 "$1"; chmod 0440 "$1"' sh "$LIFE_SECRET_DIR/$role"
+          done
+          mkdir -m 0700 "$LIFE_SECRET_DIR/delivery"
+          sudo chown 1000:1000 "$LIFE_SECRET_DIR/delivery"
+          openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' > "$LIFE_SECRET_DIR/proof"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
+            -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+            -keyout "$LIFE_SECRET_DIR/tls_key" -out "$LIFE_SECRET_DIR/certificate"
+          sudo chown root:999 "$LIFE_SECRET_DIR/proof" "$LIFE_SECRET_DIR/tls_key" "$LIFE_SECRET_DIR/certificate"
+          sudo chmod 0440 "$LIFE_SECRET_DIR/proof" "$LIFE_SECRET_DIR/tls_key" "$LIFE_SECRET_DIR/certificate"
+
+      - name: Start two synthetic health controls, never Finance
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$CONTROL_IMAGE"
+          start_control() {
+            name="life-ci-control-$CI_CONTROL_LABEL-$1"
+            docker run --detach --name "$name" --label "io.sirius-life.ci-control=$CI_CONTROL_LABEL" \
+              --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+              --user 1000:1000 --pids-limit 16 --memory 32m --memory-swap 32m --cpus .05 \
+              --health-cmd 'true' --health-interval 2s --health-timeout 1s --health-retries 5 \
+              --entrypoint sh "$CONTROL_IMAGE" -c 'while :; do sleep 60; done'
+          }
+          first="$(start_control a)"
+          second="$(start_control b)"
+          [[ "$first" =~ ^[a-f0-9]{64}$ && "$second" =~ ^[a-f0-9]{64}$ && "$first" != "$second" ]]
+          for id in "$first" "$second"; do
+            ready=false
+            for i in {1..20}; do
+              if test "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = healthy; then ready=true; break; fi
+              sleep 2
+            done
+            test "$ready" = true
+          done
+          # Names required by the existing guard; these are synthetic local controls, not actual Finance.
+          printf 'FINANCE_APP_ID=%s\nFINANCE_DB_ID=%s\n' "$first" "$second" >> "$GITHUB_ENV"
+
+      - name: Run existing isolation and bounded Linux build guards
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CI_SOURCE/app"
+          sudo --preserve-env=LIFE_REVISION,LIFE_SECRET_DIR sh deploy/stage.sh config
+          sudo --preserve-env=LIFE_REVISION,LIFE_SECRET_DIR docker compose -p sirius-life-staging -f deploy/compose.yaml --profile staging --profile jobs config --format json | \
+            docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+              --user 1000:1000 --mount "type=bind,src=$CI_SOURCE/app/deploy/check.mjs,dst=/check.mjs,readonly" \
+              --entrypoint node "$CONTROL_IMAGE" /check.mjs
+          # Image pull, controls and configuration checks can leave host load elevated.
+          # Apply the same bounded CI readiness as verification, without weakening the guard.
+          sudo --preserve-env=FINANCE_APP_ID,FINANCE_DB_ID timeout -k 5 320 sh deploy/ci-readiness.sh
+          # Root can read DockerRootDir and the protected delivery directory; trust only this checkout for Git.
+          if ! sudo --preserve-env=LIFE_REVISION,LIFE_SECRET_DIR,FINANCE_APP_ID,FINANCE_DB_ID \
+            env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory "GIT_CONFIG_VALUE_0=$CI_SOURCE" \
+            sh deploy/guard.sh build; then
+            echo 'CI guarded staging build failed after bounded readiness; no retry or threshold change' >&2
+            exit 1
+          fi
+          for target in staging browser; do
+            image="sirius-life-$target:$LIFE_REVISION"
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+            test "$(docker image inspect --format '{{.Config.User}}' "$image")" = node
+          done
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint node "sirius-life-staging:$LIFE_REVISION" --input-type=module -e "import {hash,verify} from 'argon2'; if(!await verify(await hash('synthetic'),'synthetic'))process.exit(1)"
+          web_id="$(docker image inspect --format '{{.Id}}' "sirius-life-staging:$LIFE_REVISION")"
+          browser_id="$(docker image inspect --format '{{.Id}}' "sirius-life-browser:$LIFE_REVISION")"
+          [[ "$web_id" =~ ^sha256:[0-9a-f]{64}$ && "$browser_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'BUILT_IMAGE_ID=%s\nBUILT_BROWSER_ID=%s\n' "$web_id" "$browser_id" >> "$GITHUB_ENV"
+
+      - name: Run actual guarded Linux staging verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CI_SOURCE/app"
+          log="$RUNNER_TEMP/life-ci-verify-$CI_CONTROL_LABEL.log"
+          # Wait for the unchanged host resource admission thresholds after the bounded builds.
+          # The guard independently rechecks every condition and must pass on its first invocation.
+          sudo --preserve-env=FINANCE_APP_ID,FINANCE_DB_ID timeout -k 5 320 sh deploy/ci-readiness.sh
+          # Only the operator reads synthetic invites; the browser receives just stdin and public certificate.
+          sudo --preserve-env=LIFE_REVISION,LIFE_SECRET_DIR,FINANCE_APP_ID,FINANCE_DB_ID sh deploy/guard.sh verify | tee "$log"
+          grep -Fq 'Browser, TERM, replay, restore and ACL PASS.' "$log"
+          grep -qx 'Guard PASS' "$log"
+          test -z "$(docker ps -q --filter label=com.docker.compose.project=sirius-life-staging)"
+          test "$(docker image inspect --format '{{.Id}}' "sirius-life-staging:$LIFE_REVISION")" = "$BUILT_IMAGE_ID"
+          test "$(docker image inspect --format '{{.Id}}' "sirius-life-browser:$LIFE_REVISION")" = "$BUILT_BROWSER_ID"
+
+      - name: Stop only this ephemeral staging project and synthetic controls
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          if test -n "${LIFE_SECRET_DIR:-}" && test -n "${CI_SOURCE:-}" && test -d "$LIFE_SECRET_DIR" && test -f "$CI_SOURCE/app/deploy/compose.yaml"; then
+            sudo --preserve-env=LIFE_REVISION,LIFE_SECRET_DIR docker compose -p sirius-life-staging -f "$CI_SOURCE/app/deploy/compose.yaml" --profile staging --profile jobs down --timeout 30 || failed=1
+          fi
+          if test -n "${CI_CONTROL_LABEL:-}"; then
+            ids=$(docker ps -aq --filter "label=io.sirius-life.ci-control=$CI_CONTROL_LABEL")
+            for id in $ids; do docker rm -f "$id" || failed=1; done
+          fi
+          test "$failed" = 0
+          # The VM is discarded; no global Docker prune and no external target.
+
+  production-shape:
+    needs: staging
+    if: github.repository == 'ZencorZ/sirius-life' && github.event_name == 'push' && github.ref == 'refs/heads/feature/11-production-preview'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LIFE_REVISION: ${{ github.sha }}
+      REVIEWED_PRODUCTION: e72aadc4b7edd406acf1e305c1b655ae9414fdf0
+      REVIEWED_PRODUCTION_TREE: 8a814400e8a34a61c44e8e76a5a5226e1425f0e0
+      REVIEWED_SMOKE: 904ecb1554ec9600d0ae3c7d1fbc458173d79b2e
+      REVIEWED_SMOKE_TREE: 720733c2dbc29acbe4bcb17cb5e501b985b51568
+    steps:
+      - name: Fetch exact reviewed production source and CI-only delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = ZencorZ/sirius-life
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/feature/11-production-preview
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          [[ "$LIFE_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$LIFE_REVISION" = "$GITHUB_SHA"
+          test "$(uname -m)" = x86_64
+          export CI_SOURCE="$RUNNER_TEMP/life-production-source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git clone --no-tags --single-branch --branch feature/11-production-preview https://github.com/ZencorZ/sirius-life.git "$CI_SOURCE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$LIFE_REVISION" origin/feature/11-production-preview
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_PRODUCTION" "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_PRODUCTION^{tree}")" = "$REVIEWED_PRODUCTION_TREE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_SMOKE" "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_SMOKE^{tree}")" = "$REVIEWED_SMOKE_TREE"
+          git -C "$CI_SOURCE" checkout --detach "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION"
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          git -C "$CI_SOURCE" diff --name-only "$REVIEWED_PRODUCTION" "$LIFE_REVISION" | while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/production-candidate.yml|app/deploy/production-ci/verify.sh|app/deploy/production-ci/networks.py|app/deploy/production-ci/compose-check.py|app/deploy/production-ci/inspect-check.py|app/deploy/production-ci/browser.mjs|app/deploy/production-ci/Caddyfile|app/deploy/production-ci/Caddyfile.wire|app/deploy/production-ci/README.md|app/deploy/production-ci/restore-toc.py|app/deploy/production-ci/edge-acceptance.inc|app/deploy/production-ci/check-reviewed-acceptance.sh|app/deploy/production-data-ci/README.md|app/deploy/production-data-ci/archive.mjs|app/deploy/production-data-ci/archive.test.mjs|app/deploy/production-data-ci/fixture.test.ts|app/deploy/production-data-ci/legacy-seed.sql|app/deploy/production-data-ci/post-upgrade-seed.sql|app/deploy/production-data-ci/verify.sh|app/deploy/production-edge-acceptance/README.md|app/deploy/production-edge-acceptance/caddy-wire.mjs|app/deploy/production-edge-acceptance/check-buckets-before.sql|app/deploy/production-edge-acceptance/check-buckets.sql|app/deploy/production-edge-acceptance/check-canaries.py|app/deploy/production-edge-acceptance/edge-wire.test.mjs) ;;
+              *) echo "Unexpected candidate delta" >&2; exit 1 ;;
+            esac
+          done
+          (cd "$CI_SOURCE" && sh app/deploy/production-ci/check-reviewed-acceptance.sh)
+          printf 'CI_SOURCE=%s\n' "$CI_SOURCE" >> "$GITHUB_ENV"
+          docker version
+          docker compose version
+          docker buildx version
+      - name: Actual production-shape smoke; explicitly no artifact or release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CI_SOURCE/app"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,GITHUB_SHA,LIFE_REVISION,RUNNER_TEMP,CI_SOURCE \
+            bash deploy/production-ci/verify.sh
+          test -z "$(docker ps -q --filter label=com.docker.compose.project=sirius-life-production)"
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+
+
+  production-data:
+    needs: production-shape
+    if: github.repository == 'ZencorZ/sirius-life' && github.event_name == 'push' && github.ref == 'refs/heads/feature/11-production-preview'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      LIFE_REVISION: ${{ github.sha }}
+      REVIEWED_PRODUCTION: e72aadc4b7edd406acf1e305c1b655ae9414fdf0
+      REVIEWED_PRODUCTION_TREE: 8a814400e8a34a61c44e8e76a5a5226e1425f0e0
+      REVIEWED_SMOKE: 904ecb1554ec9600d0ae3c7d1fbc458173d79b2e
+      REVIEWED_SMOKE_TREE: 720733c2dbc29acbe4bcb17cb5e501b985b51568
+    steps:
+      - name: Fetch exact reviewed production source and CI-only data delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = ZencorZ/sirius-life
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/feature/11-production-preview
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          [[ "$LIFE_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$LIFE_REVISION" = "$GITHUB_SHA"
+          test "$(uname -m)" = x86_64
+          export CI_SOURCE="$RUNNER_TEMP/life-production-data-source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git clone --no-tags --single-branch --branch feature/11-production-preview https://github.com/ZencorZ/sirius-life.git "$CI_SOURCE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$LIFE_REVISION" origin/feature/11-production-preview
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_PRODUCTION" "$LIFE_REVISION"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_SMOKE" "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_PRODUCTION^{tree}")" = "$REVIEWED_PRODUCTION_TREE"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_SMOKE^{tree}")" = "$REVIEWED_SMOKE_TREE"
+          git -C "$CI_SOURCE" checkout --detach "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION"
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          git -C "$CI_SOURCE" diff --name-only "$REVIEWED_PRODUCTION" "$LIFE_REVISION" | while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/production-candidate.yml|app/deploy/production-ci/verify.sh|app/deploy/production-ci/networks.py|app/deploy/production-ci/compose-check.py|app/deploy/production-ci/inspect-check.py|app/deploy/production-ci/browser.mjs|app/deploy/production-ci/Caddyfile|app/deploy/production-ci/Caddyfile.wire|app/deploy/production-ci/README.md|app/deploy/production-ci/restore-toc.py|app/deploy/production-ci/edge-acceptance.inc|app/deploy/production-ci/check-reviewed-acceptance.sh|app/deploy/production-data-ci/README.md|app/deploy/production-data-ci/archive.mjs|app/deploy/production-data-ci/archive.test.mjs|app/deploy/production-data-ci/fixture.test.ts|app/deploy/production-data-ci/legacy-seed.sql|app/deploy/production-data-ci/post-upgrade-seed.sql|app/deploy/production-data-ci/verify.sh|app/deploy/production-edge-acceptance/README.md|app/deploy/production-edge-acceptance/caddy-wire.mjs|app/deploy/production-edge-acceptance/check-buckets-before.sql|app/deploy/production-edge-acceptance/check-buckets.sql|app/deploy/production-edge-acceptance/check-canaries.py|app/deploy/production-edge-acceptance/edge-wire.test.mjs) ;;
+              *) echo "Unexpected candidate delta" >&2; exit 1 ;;
+            esac
+          done
+          (cd "$CI_SOURCE" && sh app/deploy/production-ci/check-reviewed-acceptance.sh)
+          printf 'CI_SOURCE=%s\n' "$CI_SOURCE" >> "$GITHUB_ENV"
+          docker version
+          docker buildx version
+      - name: Actual synthetic populated 005 upgrade and independent encrypted recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CI_SOURCE/app"
+          log="$RUNNER_TEMP/life-data-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.log"
+          # Root only reads this checkout. Prevent Git's optional index refresh
+          # from changing its runner ownership under the helper's private umask.
+          index_identity() { stat -c '%u:%a' "$CI_SOURCE/.git/index"; }
+          if ! before=$(index_identity) || [[ "${before%%:*}" != "$(id -u)" ]]; then
+            echo 'Data QA checkout index is not runner-owned' >&2; exit 1
+          fi
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,LIFE_REVISION,RUNNER_TEMP,CI_SOURCE \
+            env GIT_OPTIONAL_LOCKS=0 timeout -k 30 1800 bash deploy/production-data-ci/verify.sh | tee "$log"
+          grep -qx 'PRODUCTION_DATA_SYNTHETIC_PASS (local ephemeral encrypted backup, not off-host proof or release)' "$log"
+          if ! after=$(index_identity) || [[ "$after" != "$before" ]]; then
+            echo 'Data QA checkout index ownership or mode changed' >&2; exit 1
+          fi
+          # Capture exit status before inspecting output. A failed observer must
+          # not be misread as an empty resource list or clean worktree.
+          empty_query() {
+            local result
+            if ! result=$("$@" 2>/dev/null); then
+              echo 'Data QA final observation failed' >&2; return 1
+            fi
+            if [[ -n "$result" ]]; then
+              echo 'Data QA final observation was not empty' >&2; return 1
+            fi
+          }
+          label="io.sirius-life.data-ci=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          empty_query docker ps -aq --filter "label=$label"
+          empty_query docker network ls -q --filter "label=$label"
+          empty_query docker volume ls -q --filter "label=$label"
+          empty_query git -C "$CI_SOURCE" status --porcelain
+          # No production/staging artifact, off-host or deployment action.
