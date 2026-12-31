@@ -3,13 +3,18 @@ export class StaleTask extends Error {}
 export async function request(
   profile: string,
   change?: { body: Command; key: string },
+  signal?: AbortSignal,
 ): Promise<Task[]> {
+  signal?.throwIfAborted();
+  const token = change ? await csrf(signal) : undefined;
+  signal?.throwIfAborted();
   const r = await fetch("/api/tasks", {
     method: change ? "POST" : "GET",
+    signal,
     headers: {
       "x-session-id": profile,
       ...(change && {
-        "x-csrf-token": await csrf(),
+        "x-csrf-token": token!,
         "content-type": "application/json",
         "idempotency-key": change.key,
       }),
@@ -23,10 +28,10 @@ export async function request(
     throw Error(
       r.status === 400 ? "Проверьте название и дату." : "Сервер недоступен",
     );
-  return change ? request(profile) : r.json();
+  return change ? request(profile, undefined, signal) : r.json();
 }
-export async function csrf() {
-  const r = await fetch("/api/auth/csrf");
+export async function csrf(signal?: AbortSignal) {
+  const r = await fetch("/api/auth/csrf", { signal });
   if (!r.ok) throw Error();
   return (await r.json()).token as string;
 }

@@ -54,15 +54,26 @@ export function Journal({
     pending = useRef<
       { signature: string; command: JournalCommand } | undefined
     >(undefined);
+  const lifetime = useRef(new AbortController());
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, []);
   const visible = [0, 3, 4].includes(page);
   async function send(path: string, body?: object) {
+    const signal = lifetime.current.signal;
+    signal.throwIfAborted();
+    const token = body ? await csrf(signal) : undefined;
+    signal.throwIfAborted();
     const response = await fetch(path, {
       method: body ? "POST" : "GET",
+      signal,
       headers: {
         "x-session-id": sid,
         ...(body && {
           "content-type": "application/json",
-          "x-csrf-token": await csrf(),
+          "x-csrf-token": token!,
         }),
       },
       body: body && JSON.stringify(body),
