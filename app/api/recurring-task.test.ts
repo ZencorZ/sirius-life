@@ -13,6 +13,7 @@ import {
 } from "@life/contracts";
 import { embedded, postgres, type Database, type Sql } from "./database";
 import { migrate } from "./migrations";
+import { seedApp005, seedApp006 } from "./test-fixture-data";
 import { RecurringTaskService } from "./recurring-task-service";
 import { TaskService, type Actor } from "./task-service";
 
@@ -37,9 +38,10 @@ const oldTables = [
 const key = randomUUID;
 const day = "2026-01-01";
 const sqlFile = async (name: string) =>
-  (await readFile(new URL(name, import.meta.url), "utf8"))
-    .replaceAll("\r\n", "\n")
-    .replace(/^\\set ON_ERROR_STOP on\n/m, "");
+  (await readFile(new URL(name, import.meta.url), "utf8")).replaceAll(
+    "\r\n",
+    "\n",
+  );
 
 async function fresh(mode: string) {
   if (mode === "postgres") {
@@ -102,7 +104,7 @@ async function oldSnapshot(db: Sql, upgraded = false) {
   for (const table of oldTables) {
     const filter =
       table === "schema_migrations" && upgraded
-        ? "WHERE name NOT IN ('007.sql','008.sql')"
+        ? "WHERE name NOT IN ('007.sql','008.sql','009.sql')"
         : "";
     const rows = (
       await db.query<{ row: string }>(
@@ -132,16 +134,9 @@ for (const mode of ["embedded", "postgres"]) {
         "CREATE TABLE schema_migrations(name text PRIMARY KEY,digest text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())",
       );
       for (let i = 1; i <= 5; i++) await applyOld(db, i);
-      const seed = (
-        await sqlFile("../deploy/production-data-ci/legacy-seed.sql")
-      )
-        .replace("__ARGON_A__", "synthetic-not-a-login-hash-a")
-        .replace("__ARGON_B__", "synthetic-not-a-login-hash-b");
-      await db.exec(seed);
+      await seedApp005(db);
       await applyOld(db, 6);
-      await db.exec(
-        await sqlFile("../deploy/production-data-ci/post-upgrade-seed.sql"),
-      );
+      await seedApp006(db);
       const tables = async () =>
         (
           await db.query<{ tablename: string }>(
@@ -162,6 +157,9 @@ for (const mode of ["embedded", "postgres"]) {
           "task_occurrence_states",
           "task_series",
           "task_series_revisions",
+          "habits",
+          "habit_revisions",
+          "habit_day_states",
         ].sort(),
       );
       assert.deepEqual(await oldSnapshot(db, true), snapshot);
@@ -182,6 +180,7 @@ for (const mode of ["embedded", "postgres"]) {
           "006.sql",
           "007.sql",
           "008.sql",
+          "009.sql",
         ],
       );
       assert.equal(await count(db, "tasks"), 2);
