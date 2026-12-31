@@ -114,10 +114,16 @@ jobs:
             docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
               --user 1000:1000 --mount "type=bind,src=$CI_SOURCE/app/deploy/check.mjs,dst=/check.mjs,readonly" \
               --entrypoint node "$CONTROL_IMAGE" /check.mjs
+          # Image pull, controls and configuration checks can leave host load elevated.
+          # Apply the same bounded CI readiness as verification, without weakening the guard.
+          sudo --preserve-env=FINANCE_APP_ID,FINANCE_DB_ID timeout -k 5 320 sh deploy/ci-readiness.sh
           # Root can read DockerRootDir and the protected delivery directory; trust only this checkout for Git.
-          sudo --preserve-env=LIFE_REVISION,LIFE_SECRET_DIR,FINANCE_APP_ID,FINANCE_DB_ID \
+          if ! sudo --preserve-env=LIFE_REVISION,LIFE_SECRET_DIR,FINANCE_APP_ID,FINANCE_DB_ID \
             env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory "GIT_CONFIG_VALUE_0=$CI_SOURCE" \
-            sh deploy/guard.sh build
+            sh deploy/guard.sh build; then
+            echo 'CI guarded staging build failed after bounded readiness; no retry or threshold change' >&2
+            exit 1
+          fi
           for target in staging browser; do
             image="sirius-life-$target:$LIFE_REVISION"
             test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
