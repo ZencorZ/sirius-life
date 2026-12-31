@@ -1,0 +1,47 @@
+name: Synthetic proxy outage diagnostic (not a release gate)
+on:
+  push:
+    branches: [diagnostic/production-proxy-outage]
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.repository == 'ZencorZ/sirius-life' && github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/production-proxy-outage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      LIFE_REVISION: ${{ github.sha }}
+      REVIEWED_SOURCE: a14c566a7a48f5fcbbd3a8d012acb87a74855167
+      REVIEWED_TREE: 395ec2b61a390025c79fcacd63013a75d60f13fc
+    steps:
+      - name: Fetch and verify exact synthetic diagnostic source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = ZencorZ/sirius-life
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/diagnostic/production-proxy-outage
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          [[ "$LIFE_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$LIFE_REVISION" = "$GITHUB_SHA"
+          test "$(uname -m)" = x86_64
+          export CI_SOURCE="$RUNNER_TEMP/life-proxy-diagnostic-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git clone --no-tags --single-branch --branch diagnostic/production-proxy-outage https://github.com/ZencorZ/sirius-life.git "$CI_SOURCE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$LIFE_REVISION" origin/diagnostic/production-proxy-outage
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_SOURCE" "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_SOURCE^{tree}")" = "$REVIEWED_TREE"
+          git -C "$CI_SOURCE" checkout --detach "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION"
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          git -C "$CI_SOURCE" diff --name-only "$REVIEWED_SOURCE" "$LIFE_REVISION" | while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/production-proxy-diagnostic.yml|app/deploy/production-diagnostic/diagnose.sh|app/deploy/production-diagnostic/probe.mjs|app/deploy/production-diagnostic/snapshot.py|app/deploy/production-diagnostic/README.md) ;;
+              *) echo 'Unexpected diagnostic candidate delta' >&2; exit 1 ;;
+            esac
+          done
+          printf 'CI_SOURCE=%s\n' "$CI_SOURCE" >> "$GITHUB_ENV"
+      - name: Capture actual isolated TLS proxy and edge outage, not acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=CI_SOURCE,GITHUB_ACTIONS,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF,GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,RUNNER_ENVIRONMENT,RUNNER_TEMP,LIFE_REVISION bash "$CI_SOURCE/app/deploy/production-diagnostic/diagnose.sh"
