@@ -4,9 +4,18 @@ set -euo pipefail
 umask 077
 [[ "$EUID" = 0 && "${GITHUB_ACTIONS:-}" = true && "${RUNNER_ENVIRONMENT:-}" = github-hosted &&
   "${GITHUB_REPOSITORY:-}" = ZencorZ/sirius-life &&
-  "${GITHUB_REF:-}" = refs/heads/feature/11-production-preview &&
   "${LIFE_REVISION:-}" = "${GITHUB_SHA:-}" && "$LIFE_REVISION" =~ ^[a-f0-9]{40}$ &&
   "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]]
+release_prep=0
+case "${GITHUB_REF:-}" in
+  refs/heads/feature/11-production-preview)
+    [[ -z "${LIFE_RELEASE_PREP:-}" && -z "${LIFE_RELEASE_APP_IMAGE_ID:-}" ]] ;;
+  refs/heads/release/production-preview-candidate)
+    [[ "${LIFE_RELEASE_PREP:-}" = 1 && "${GITHUB_EVENT_NAME:-}" = push &&
+       "${GITHUB_WORKFLOW_REF:-}" = ZencorZ/sirius-life/.github/workflows/production-release-prep.yml@refs/heads/release/production-preview-candidate ]]
+    release_prep=1 ;;
+  *) exit 2 ;;
+esac
 [[ -z "${DOCKER_HOST:-}" && "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock ]]
 [[ "${RUNNER_TEMP:-}" = /* && "${CI_SOURCE:-}" = "$RUNNER_TEMP"/life-* &&
    "$(realpath "$CI_SOURCE")" = "$CI_SOURCE" ]]
@@ -101,15 +110,27 @@ guarded() {
   capacity 900 8 3
 }
 settle
-docker buildx create --driver docker-container --name "$builder" --driver-opt memory=1280m,memory-swap=1280m,cpu-period=100000,cpu-quota=75000,restart-policy=no >/dev/null
-builder_created=1
-docker buildx inspect --bootstrap "$builder" >/dev/null
-[[ "$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}' "buildx_buildkit_${builder}0")" = '1342177280 1342177280 75000 100000' ]]
-guarded timeout -k 15 900 docker buildx build --builder "$builder" --platform linux/amd64 --pull --load -f deploy/Dockerfile --target production -t "$image" .
-[[ "$(docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Config.User}}' "$image")" = 'linux/amd64 node' ]]
-image_id=$(docker image inspect -f '{{.Id}}' "$image")
-docker buildx rm "$builder" >/dev/null
-builder_created=0
+if (( release_prep )); then
+  # Only the dedicated release workflow can use the exact production-shape
+  # tested image already on this same runner. All data tests still execute.
+  [[ "${LIFE_RELEASE_APP_IMAGE_ID:-}" =~ ^sha256:[a-f0-9]{64}$ ]]
+  image_id=$(docker image inspect -f '{{.Id}}' "$image")
+  [[ "$image_id" = "$LIFE_RELEASE_APP_IMAGE_ID" ]]
+  [[ "$(docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Config.User}}' "$image")" = 'linux/amd64 node' ]]
+  echo 'Release data QA uses the exact production-shape tested app image (no rebuild)'
+else
+  docker buildx create --driver docker-container --name "$builder" --driver-opt memory=1280m,memory-swap=1280m,cpu-period=100000,cpu-quota=75000,restart-policy=no >/dev/null
+  builder_created=1
+  docker buildx inspect --bootstrap "$builder" >/dev/null
+  [[ "$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}' "buildx_buildkit_${builder}0")" = '1342177280 1342177280 75000 100000' ]]
+  guarded timeout -k 15 900 docker buildx build --builder "$builder" --platform linux/amd64 --pull --load -f deploy/Dockerfile --target production -t "$image" .
+  [[ "$(docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Config.User}}' "$image")" = 'linux/amd64 node' ]]
+  image_id=$(docker image inspect -f '{{.Id}}' "$image")
+  docker buildx rm "$builder" >/dev/null
+  builder_created=0
+fi
+run_image="$image"
+if (( release_prep )); then run_image="$image_id"; fi
 guarded timeout -k 10 180 docker pull --platform linux/amd64 "$pg_image" >/dev/null
 node --test deploy/production-data-ci/archive.test.mjs
 src_dir="$qa/source"; dst_dir="$qa/recovery"
@@ -184,13 +205,13 @@ runtime() {
     -e LIFE_PG_HOST="$ip" -e LIFE_PG_PORT=5432 -e LIFE_PG_DATABASE=life_prod -e LIFE_PG_USER="life_prod_$role" \
     -e LIFE_PG_PASSWORD_FILE="/run/secrets/$role" -e LIFE_WEB_ORIGIN=https://life.example.test \
     -e LIFE_TRUSTED_PROXY=172.29.46.3 -e LIFE_MCP_ENABLED=false -e LIFE_RELEASE_FILE=/run/secrets/release \
-    -e LIFE_REVISION="$LIFE_REVISION" -e LIFE_DEPLOYMENT_ID="$marker" "$image" "$command"
+    -e LIFE_REVISION="$LIFE_REVISION" -e LIFE_DEPLOYMENT_ID="$marker" "$run_image" "$command"
 }
 # Exact native image generates only distinct synthetic hashes; plaintext never leaves its memory.
 native_hash() {
   timeout -k 5 60 docker run --rm --name "$job" --label "$tag" --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges --user 1000:1000 --pids-limit 64 --memory 256m --memory-swap 256m --cpus .5 \
-    --entrypoint node "$image" --input-type=module -e 'import {hash,verify,argon2id} from "argon2";import {randomBytes} from "node:crypto";const p=randomBytes(32).toString("base64url");const h=await hash(p,{type:argon2id,memoryCost:65536,timeCost:3,parallelism:1});if(!await verify(h,p))process.exit(1);console.log(h)' 2>> "$qa/native-hash-private.log"
+    --entrypoint node "$run_image" --input-type=module -e 'import {hash,verify,argon2id} from "argon2";import {randomBytes} from "node:crypto";const p=randomBytes(32).toString("base64url");const h=await hash(p,{type:argon2id,memoryCost:65536,timeCost:3,parallelism:1});if(!await verify(h,p))process.exit(1);console.log(h)' 2>> "$qa/native-hash-private.log"
 }
 settle
 echo 'Synthetic data phase: start fresh source cluster and construct true 005 history'
@@ -397,7 +418,7 @@ network_denial() {
   local net=$1 own_ip=$2 foreign_ip=$3
   timeout -k 5 30 docker run --rm --name "$job" --label "$tag" --network "$net" --read-only --cap-drop ALL \
     --security-opt no-new-privileges --user 1000:1000 --pids-limit 32 --memory 128m --memory-swap 128m --cpus .25 \
-    --entrypoint node "$image" --input-type=module -e 'import {createConnection} from "node:net";const probe=host=>new Promise(resolve=>{const s=createConnection({host,port:5432});s.once("connect",()=>{s.destroy();resolve(true)});s.once("error",()=>{s.destroy();resolve(false)});s.setTimeout(3000,()=>{s.destroy();resolve(false)})});if(!await probe(process.argv[1])||await probe(process.argv[2]))process.exitCode=1;' "$own_ip" "$foreign_ip"
+    --entrypoint node "$run_image" --input-type=module -e 'import {createConnection} from "node:net";const probe=host=>new Promise(resolve=>{const s=createConnection({host,port:5432});s.once("connect",()=>{s.destroy();resolve(true)});s.once("error",()=>{s.destroy();resolve(false)});s.setTimeout(3000,()=>{s.destroy();resolve(false)})});if(!await probe(process.argv[1])||await probe(process.argv[2]))process.exitCode=1;' "$own_ip" "$foreign_ip"
 }
 guarded network_denial "$src_net" "$src_ip" "$dst_ip"
 guarded network_denial "$dst_net" "$dst_ip" "$src_ip"
@@ -412,4 +433,8 @@ PY
 [[ "$(docker image inspect -f '{{.Id}}' "$image")" = "$image_id" ]]
 capacity 900 8 3
 echo 'Distinct cluster encrypted backup/restore: all 16 tables, ACL and independent marker PASS'
+if (( release_prep )); then
+  [[ "$image_id" = "$LIFE_RELEASE_APP_IMAGE_ID" ]]
+  printf 'RELEASE_DATA_TESTED_APP_IMAGE_ID=%s\n' "$image_id"
+fi
 echo 'PRODUCTION_DATA_SYNTHETIC_PASS (local ephemeral encrypted backup, not off-host proof or release)'

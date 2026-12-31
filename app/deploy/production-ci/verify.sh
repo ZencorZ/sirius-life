@@ -4,8 +4,17 @@ set -euo pipefail
 umask 077
 [[ "$EUID" = 0 && "${GITHUB_ACTIONS:-}" = true && "${RUNNER_ENVIRONMENT:-}" = github-hosted &&
   "${GITHUB_REPOSITORY:-}" = ZencorZ/sirius-life &&
-  "${GITHUB_REF:-}" = refs/heads/feature/11-production-preview &&
   "${LIFE_REVISION:-}" = "${GITHUB_SHA:-}" && "$LIFE_REVISION" =~ ^[a-f0-9]{40}$ ]]
+release_prep=0
+case "${GITHUB_REF:-}" in
+  refs/heads/feature/11-production-preview)
+    [[ -z "${LIFE_RELEASE_PREP:-}" && -z "${LIFE_RELEASE_APP_IMAGE_ID:-}" ]] ;;
+  refs/heads/release/production-preview-candidate)
+    [[ "${LIFE_RELEASE_PREP:-}" = 1 && "${GITHUB_EVENT_NAME:-}" = push &&
+       "${GITHUB_WORKFLOW_REF:-}" = ZencorZ/sirius-life/.github/workflows/production-release-prep.yml@refs/heads/release/production-preview-candidate ]]
+    release_prep=1 ;;
+  *) exit 2 ;;
+esac
 [[ -z "${DOCKER_HOST:-}" && "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock ]]
 cd "$CI_SOURCE/app"
 export LIFE_PROD_SECRET_DIR="$RUNNER_TEMP/life-production-ci-$GITHUB_SHA"
@@ -104,6 +113,12 @@ for target in production production-edge browser; do
 done
 docker buildx rm "$builder" >/dev/null
 builder_created=0
+if (( release_prep )); then
+  tested_app_id=$(docker image inspect -f '{{.Id}}' "sirius-life-production:$LIFE_REVISION")
+  tested_edge_id=$(docker image inspect -f '{{.Id}}' "sirius-life-production-edge:$LIFE_REVISION")
+  tested_browser_id=$(docker image inspect -f '{{.Id}}' "sirius-life-browser:$LIFE_REVISION")
+  for id in "$tested_app_id" "$tested_edge_id" "$tested_browser_id"; do [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]]; done
+fi
 # Fresh per-test containers prevent accumulation of several PGlite instances' WASM
 # memory in one Node process. Never raise the previous 1 GiB/CPU/PIDs guard.
 # Node's supported tsx import loader executes the same reviewed test files.
@@ -271,6 +286,10 @@ echo 'Production database role/migration/admission checks PASS'
 echo "Starting isolated production web and edge"
 guarded dc up -d --wait --wait-timeout 120 web edge
 docker inspect $(dc ps -q db web edge) | python3 deploy/production-ci/inspect-check.py
+if (( release_prep )); then
+  [[ "$(docker inspect -f '{{.Image}}' "$(dc ps -q web)")" = "$tested_app_id" ]]
+  [[ "$(docker inspect -f '{{.Image}}' "$(dc ps -q edge)")" = "$tested_edge_id" ]]
+fi
 # The exact backend refuses a direct local HTTP call and a fake proxy proof.
 dc exec -T web node --input-type=module -e 'const r=await fetch("http://"+process.env.LIFE_BIND_HOST+":8080/health/ready",{headers:{"Host":"life.example.test","x-forwarded-proto":"https","x-forwarded-for":"192.0.2.1","x-life-proxy":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}); if(r.status!==403)process.exit(1)'
 # Validate/acquire the independently pinned Caddy on the host's network; all test traffic uses private bridges.
@@ -414,6 +433,9 @@ capacity 900 8 3 && (( SECONDS < limit )) || { echo 'Production recovery exceede
 # Browser's exact previously verified production-site-only IPv4 proxy is finished.
 # Keep the proof/invite log evidence privately before removing the owned phase.
 [[ "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$browser")" = 'exited 0 false' ]]
+if (( release_prep )); then
+  [[ "$(docker inspect -f '{{.Image}}' "$browser")" = "$tested_browser_id" ]]
+fi
 browser_container_id=$(docker inspect -f '{{.Id}}' "$browser")
 browser_caddy_id=$(docker inspect -f '{{.Id}}' "$caddy")
 browser_net_id=$(docker network inspect -f '{{.Id}}' "$client_net")
@@ -543,4 +565,12 @@ restore_grant_pending=0
 echo 'Synthetic same-cluster independent DB restore: eight tables, application catalog and ACL PASS'
 
 capacity 900 8 3
+if (( release_prep )); then
+  [[ "$(docker inspect -f '{{.Image}}' "$(dc ps -q web)")" = "$tested_app_id" ]]
+  [[ "$(docker inspect -f '{{.Image}}' "$(dc ps -q edge)")" = "$tested_edge_id" ]]
+  [[ "$(docker image inspect -f '{{.Id}}' "sirius-life-production:$LIFE_REVISION")" = "$tested_app_id" ]]
+  [[ "$(docker image inspect -f '{{.Id}}' "sirius-life-production-edge:$LIFE_REVISION")" = "$tested_edge_id" ]]
+  [[ "$(docker image inspect -f '{{.Id}}' "sirius-life-browser:$LIFE_REVISION")" = "$tested_browser_id" ]]
+  printf 'RELEASE_TESTED_APP_IMAGE_ID=%s\nRELEASE_TESTED_EDGE_IMAGE_ID=%s\nRELEASE_TESTED_BROWSER_IMAGE_ID=%s\n' "$tested_app_id" "$tested_edge_id" "$tested_browser_id"
+fi
 echo 'PRODUCTION_SHAPE_SMOKE_PASS (not full acceptance; no release artifact)'

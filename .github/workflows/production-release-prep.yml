@@ -1,0 +1,199 @@
+name: Same-tested-image production preview export (no deployment)
+# Dedicated owner branch, pinned to independently verified complete combined PASS.
+on:
+  push:
+    branches: [release/production-preview-candidate]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verified-image-export:
+    if: github.repository == 'ZencorZ/sirius-life' && github.event_name == 'push' && github.ref == 'refs/heads/release/production-preview-candidate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      LIFE_REVISION: ${{ github.sha }}
+      LIFE_RELEASE_PREP: '1'
+      INCLUDE_QA_BROWSER: '1'
+      COMBINED_SHA: 'c5dfe0721a7354e6cd695948dfc3855fd78b84bf'
+      COMBINED_TREE: '76b0b0649d11834e96343dfca513f6d6062d3dc2'
+      COMBINED_RUN: '52905315078'
+      COMBINED_ATTEMPT: '1'
+      REVIEWED_PRODUCTION: e72aadc4b7edd406acf1e305c1b655ae9414fdf0
+      REVIEWED_PRODUCTION_TREE: 8a814400e8a34a61c44e8e76a5a5226e1425f0e0
+    steps:
+      - name: Fetch exact release source and previously tested combined tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = ZencorZ/sirius-life
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/release/production-preview-candidate
+          test "$GITHUB_WORKFLOW_REF" = ZencorZ/sirius-life/.github/workflows/production-release-prep.yml@refs/heads/release/production-preview-candidate
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          [[ "$LIFE_REVISION" =~ ^[0-9a-f]{40}$ && "$COMBINED_SHA" =~ ^[0-9a-f]{40}$ && "$COMBINED_TREE" =~ ^[0-9a-f]{40}$ && "$COMBINED_RUN" =~ ^[1-9][0-9]*$ && "$COMBINED_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          test "$LIFE_REVISION" = "$GITHUB_SHA"
+          test "$(uname -m)" = x86_64
+          export CI_SOURCE="$RUNNER_TEMP/life-release-source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export CI_PROOF="$RUNNER_TEMP/life-release-proof-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          export CI_OUTPUT="$RUNNER_TEMP/life-release-output-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git clone --no-tags --single-branch --branch release/production-preview-candidate https://github.com/ZencorZ/sirius-life.git "$CI_SOURCE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$LIFE_REVISION" origin/release/production-preview-candidate
+          git -C "$CI_SOURCE" checkout --detach "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION"
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD^)" = "$COMBINED_SHA"
+          test "$(git -C "$CI_SOURCE" rev-parse "$COMBINED_SHA^{tree}")" = "$COMBINED_TREE"
+          git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_PRODUCTION" "$COMBINED_SHA"
+          test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_PRODUCTION^{tree}")" = "$REVIEWED_PRODUCTION_TREE"
+          test "$(git -C "$CI_SOURCE" rev-list --count "$COMBINED_SHA..$LIFE_REVISION")" = 1
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          git -C "$CI_SOURCE" diff --name-only "$COMBINED_SHA" "$LIFE_REVISION" | while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/production-release-prep.yml|app/deploy/production-ci/verify.sh|app/deploy/production-data-ci/verify.sh|app/deploy/production-release/README.md|app/deploy/production-release/verify-combined.py|app/deploy/production-release/verify-archive.py|app/deploy/production-release/package.sh|app/deploy/production-release/test-release.py) ;;
+              *) echo 'Unexpected release-preparation delta' >&2; exit 1 ;;
+            esac
+          done
+          # Exact reviewed prior acceptance helpers checked on the combined tree;
+          # only the dedicated release workflow changes two gate wrappers.
+          git -C "$CI_SOURCE" checkout --detach "$COMBINED_SHA"
+          (cd "$CI_SOURCE" && sh app/deploy/production-ci/check-reviewed-acceptance.sh)
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          git -C "$CI_SOURCE" checkout --detach "$LIFE_REVISION"
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          printf 'CI_SOURCE=%s\nCI_PROOF=%s\nCI_OUTPUT=%s\n' "$CI_SOURCE" "$CI_PROOF" "$CI_OUTPUT" >> "$GITHUB_ENV"
+      - name: Prove exact prior combined run succeeded, read only
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 "$CI_SOURCE/app/deploy/production-release/test-release.py"
+          python3 "$CI_SOURCE/app/deploy/production-release/verify-combined.py" "$COMBINED_SHA" "$COMBINED_TREE" "$COMBINED_RUN" "$COMBINED_ATTEMPT" > "$CI_PROOF"
+          echo 'Verified exact completed combined run, all three successful jobs and current source ref'
+      - name: Rerun actual complete production-shape tests on new local images
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CI_SOURCE/app"
+          log="$RUNNER_TEMP/life-release-shape-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.log"
+          before=$(stat -c '%u:%a' "$CI_SOURCE/.git/index")
+          test "${before%%:*}" = "$(id -u)"
+          for target in production production-edge browser; do
+            if docker image inspect "sirius-life-$target:$LIFE_REVISION" >/dev/null 2>&1; then echo 'Release image already exists'; exit 1; fi
+          done
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF,GITHUB_WORKFLOW_REF,GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,LIFE_REVISION,LIFE_RELEASE_PREP,RUNNER_TEMP,CI_SOURCE \
+            env GIT_OPTIONAL_LOCKS=0 timeout -k 30 2700 bash deploy/production-ci/verify.sh | tee "$log"
+          grep -qx 'PRODUCTION_SHAPE_SMOKE_PASS (not full acceptance; no release artifact)' "$log"
+          grep -qx 'All 18 mapped local regression cases PASS' "$log"
+          read_id() {
+            local key="$1" id
+            [[ "$(grep -Ec "^$key=sha256:[a-f0-9]{64}$" "$log")" = 1 ]]
+            id=$(sed -n "s/^$key=//p" "$log")
+            [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]]
+            printf '%s' "$id"
+          }
+          app=$(read_id RELEASE_TESTED_APP_IMAGE_ID)
+          edge=$(read_id RELEASE_TESTED_EDGE_IMAGE_ID)
+          browser=$(read_id RELEASE_TESTED_BROWSER_IMAGE_ID)
+          test "$(docker image inspect -f '{{.Id}}' "sirius-life-production:$LIFE_REVISION")" = "$app"
+          test "$(docker image inspect -f '{{.Id}}' "sirius-life-production-edge:$LIFE_REVISION")" = "$edge"
+          test "$(docker image inspect -f '{{.Id}}' "sirius-life-browser:$LIFE_REVISION")" = "$browser"
+          if ! live=$(docker ps -q --filter label=com.docker.compose.project=sirius-life-production); then exit 1; fi
+          test -z "$live"
+          test "$(stat -c '%u:%a' "$CI_SOURCE/.git/index")" = "$before"
+          test -z "$(git -C "$CI_SOURCE" status --porcelain)"
+          printf 'RELEASE_TESTED_APP_IMAGE_ID=%s\nRELEASE_TESTED_EDGE_IMAGE_ID=%s\nRELEASE_TESTED_BROWSER_IMAGE_ID=%s\nLIFE_RELEASE_APP_IMAGE_ID=%s\n' "$app" "$edge" "$browser" "$app" >> "$GITHUB_ENV"
+      - name: Rerun complete independent data recovery using the same tested app image
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CI_SOURCE/app"
+          log="$RUNNER_TEMP/life-release-data-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.log"
+          before=$(stat -c '%u:%a' "$CI_SOURCE/.git/index")
+          test "${before%%:*}" = "$(id -u)"
+          test "$(docker image inspect -f '{{.Id}}' "sirius-life-production:$LIFE_REVISION")" = "$RELEASE_TESTED_APP_IMAGE_ID"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF,GITHUB_WORKFLOW_REF,GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,LIFE_REVISION,LIFE_RELEASE_PREP,LIFE_RELEASE_APP_IMAGE_ID,RUNNER_TEMP,CI_SOURCE \
+            env GIT_OPTIONAL_LOCKS=0 timeout -k 30 1800 bash deploy/production-data-ci/verify.sh | tee "$log"
+          grep -qx 'PRODUCTION_DATA_SYNTHETIC_PASS (local ephemeral encrypted backup, not off-host proof or release)' "$log"
+          test "$(grep -Ec '^RELEASE_DATA_TESTED_APP_IMAGE_ID=sha256:[a-f0-9]{64}$' "$log")" = 1
+          id=$(sed -n 's/^RELEASE_DATA_TESTED_APP_IMAGE_ID=//p' "$log")
+          test "$id" = "$RELEASE_TESTED_APP_IMAGE_ID"
+          test "$(docker image inspect -f '{{.Id}}' "sirius-life-production:$LIFE_REVISION")" = "$id"
+          test "$(docker image inspect -f '{{.Id}}' "sirius-life-production-edge:$LIFE_REVISION")" = "$RELEASE_TESTED_EDGE_IMAGE_ID"
+          test "$(docker image inspect -f '{{.Id}}' "sirius-life-browser:$LIFE_REVISION")" = "$RELEASE_TESTED_BROWSER_IMAGE_ID"
+          label="io.sirius-life.data-ci=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          empty_query() { local result; result=$("$@") || return 1; test -z "$result"; }
+          empty_query docker ps -aq --filter "label=$label"
+          empty_query docker network ls -q --filter "label=$label"
+          empty_query docker volume ls -q --filter "label=$label"
+          test "$(stat -c '%u:%a' "$CI_SOURCE/.git/index")" = "$before"
+          empty_query git -C "$CI_SOURCE" status --porcelain
+          printf 'RELEASE_DATA_TESTED_APP_IMAGE_ID=%s\n' "$id" >> "$GITHUB_ENV"
+      - name: Recheck exact prior combined proof immediately before archive export
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 "$CI_SOURCE/app/deploy/production-release/verify-combined.py" "$COMBINED_SHA" "$COMBINED_TREE" "$COMBINED_RUN" "$COMBINED_ATTEMPT" > "$CI_PROOF.final"
+          cmp -s "$CI_PROOF" "$CI_PROOF.final"
+      - name: Save and verify exact same tested image archives; no deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash "$CI_SOURCE/app/deploy/production-release/package.sh"
+      - name: Recheck exact prior combined proof after packaging, before any upload
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 "$CI_SOURCE/app/deploy/production-release/verify-combined.py" "$COMBINED_SHA" "$COMBINED_TREE" "$COMBINED_RUN" "$COMBINED_ATTEMPT" > "$CI_PROOF.upload"
+          cmp -s "$CI_PROOF" "$CI_PROOF.upload"
+      - name: Upload source-only production app and edge candidate archive
+        id: upload-production
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0, previously reviewed
+        with:
+          name: life-production-images-${{ env.LIFE_REVISION }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.CI_OUTPUT }}/production/life-images.tar.gz
+            ${{ env.CI_OUTPUT }}/production/MANIFEST.txt
+            ${{ env.CI_OUTPUT }}/production/LAYERS.json
+            ${{ env.CI_OUTPUT }}/production/COMBINED_RUN.json
+            ${{ env.CI_OUTPUT }}/production/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+      - name: Upload separate optional verified QA browser only
+        if: env.INCLUDE_QA_BROWSER == '1'
+        id: upload-browser
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: life-qa-browser-${{ env.LIFE_REVISION }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.CI_OUTPUT }}/qa-browser/life-images.tar.gz
+            ${{ env.CI_OUTPUT }}/qa-browser/MANIFEST.txt
+            ${{ env.CI_OUTPUT }}/qa-browser/LAYERS.json
+            ${{ env.CI_OUTPUT }}/qa-browser/COMBINED_RUN.json
+            ${{ env.CI_OUTPUT }}/qa-browser/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+      - name: Record actual artifact ZIP digests
+        env:
+          PROD_ARTIFACT_ID: ${{ steps.upload-production.outputs.artifact-id }}
+          PROD_DIGEST: ${{ steps.upload-production.outputs.artifact-digest }}
+          QA_ARTIFACT_ID: ${{ steps.upload-browser.outputs.artifact-id }}
+          QA_DIGEST: ${{ steps.upload-browser.outputs.artifact-digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PROD_ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$PROD_DIGEST" =~ ^(sha256:)?[a-f0-9]{64}$ ]]
+          printf 'Production candidate artifact ID: %s\nProduction artifact ZIP digest: %s\n' "$PROD_ARTIFACT_ID" "$PROD_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$INCLUDE_QA_BROWSER" = 1 ]]; then
+            [[ "$QA_ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$QA_DIGEST" =~ ^(sha256:)?[a-f0-9]{64}$ ]]
+            printf 'Separate QA browser artifact ID: %s\nQA browser artifact ZIP digest: %s\n' "$QA_ARTIFACT_ID" "$QA_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          fi
