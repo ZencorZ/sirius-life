@@ -130,6 +130,9 @@ jobs:
           set -euo pipefail
           cd "$CI_SOURCE/app"
           log="$RUNNER_TEMP/life-ci-verify-$CI_CONTROL_LABEL.log"
+          # Wait for the unchanged host resource admission thresholds after the bounded builds.
+          # The guard independently rechecks every condition and must pass on its first invocation.
+          sudo --preserve-env=FINANCE_APP_ID,FINANCE_DB_ID timeout -k 5 320 sh deploy/ci-readiness.sh
           # Only the operator reads synthetic invites; the browser receives just stdin and public certificate.
           sudo --preserve-env=LIFE_REVISION,LIFE_SECRET_DIR,FINANCE_APP_ID,FINANCE_DB_ID sh deploy/guard.sh verify | tee "$log"
           grep -Fq 'Browser, TERM, replay, restore and ACL PASS.' "$log"
