@@ -75,6 +75,7 @@ async function count(
   table:
     | "task_series"
     | "task_occurrence_states"
+    | "account_preferences"
     | "tasks"
     | "completions"
     | "journal_entries",
@@ -104,7 +105,7 @@ async function oldSnapshot(db: Sql, upgraded = false) {
   for (const table of oldTables) {
     const filter =
       table === "schema_migrations" && upgraded
-        ? "WHERE name NOT IN ('007.sql','008.sql','009.sql')"
+        ? "WHERE name NOT IN ('007.sql','008.sql','009.sql','010.sql')"
         : "";
     const rows = (
       await db.query<{ row: string }>(
@@ -122,7 +123,7 @@ for (const mode of ["embedded", "postgres"]) {
   test(
     "Recurring tasks " +
       mode +
-      ": true populated 006 -> 008 preserves all old tables",
+      ": true populated 006 -> 010 preserves all old tables",
     async (t) => {
       const fixture = await fresh(mode);
       const db = fixture.open();
@@ -154,6 +155,7 @@ for (const mode of ["embedded", "postgres"]) {
         await tables(),
         [
           ...oldTables,
+          "account_preferences",
           "task_occurrence_states",
           "task_series",
           "task_series_revisions",
@@ -165,6 +167,7 @@ for (const mode of ["embedded", "postgres"]) {
       assert.deepEqual(await oldSnapshot(db, true), snapshot);
       assert.equal(await count(db, "task_series"), 0);
       assert.equal(await count(db, "task_occurrence_states"), 0);
+      assert.equal(await count(db, "account_preferences"), 0);
       assert.deepEqual(
         (
           await db.query<{ name: string }>(
@@ -181,6 +184,7 @@ for (const mode of ["embedded", "postgres"]) {
           "007.sql",
           "008.sql",
           "009.sql",
+          "010.sql",
         ],
       );
       assert.equal(await count(db, "tasks"), 2);
@@ -757,7 +761,7 @@ for (const mode of ["embedded", "postgres"]) {
   test(
     "Recurring tasks " +
       mode +
-      ": true 007 -> 008 preserves old occurrence and receipt",
+      ": true 007 -> 010 preserves old occurrence and receipt",
     async (t) => {
       const f = await fresh(mode),
         db = f.open();
@@ -816,6 +820,7 @@ for (const mode of ["embedded", "postgres"]) {
       await migrate(db);
       await migrate(db);
       await migrate(db, true);
+      assert.equal(await count(db, "account_preferences"), 0);
       assert.deepEqual(
         (await db.query("SELECT payload,result FROM receipts")).rows,
         before,
