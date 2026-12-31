@@ -22,7 +22,7 @@ test("PostgreSQL: independent clients, concurrent receipts, versions, isolation 
   await Promise.all([migrate(db), migrate(peer)]);
   assert.equal(
     (await db.query("select name from schema_migrations")).rows.length,
-    8,
+    9,
   );
   await assert.rejects(
     db.transaction(async (tx) => {
@@ -33,7 +33,7 @@ test("PostgreSQL: independent clients, concurrent receipts, versions, isolation 
   );
   assert.equal(
     (await peer.query("select name from schema_migrations")).rows.length,
-    8,
+    9,
   );
   const send = await accounts(app, tokens);
   const create = {

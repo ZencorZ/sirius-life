@@ -28,7 +28,7 @@ for (const kind of ["embedded", "pg", "private-peer"] as const) {
       let db = open();
       await migrate(db);
       await db.exec(
-        "DROP TABLE task_occurrence_states,task_series_revisions,task_series,auth_limits; ALTER TABLE auth_tokens DROP COLUMN invite_login, DROP COLUMN revoked_at; ALTER TABLE sessions DROP COLUMN secure_web; DELETE FROM schema_migrations WHERE name>='006.sql'",
+        "DROP TABLE habit_day_states,habit_revisions,habits,task_occurrence_states,task_series_revisions,task_series,auth_limits; ALTER TABLE auth_tokens DROP COLUMN invite_login, DROP COLUMN revoked_at; ALTER TABLE sessions DROP COLUMN secure_web; DELETE FROM schema_migrations WHERE name>='006.sql'",
       );
       const oldPassword = secret();
       const history = async () =>
@@ -92,7 +92,7 @@ for (const kind of ["embedded", "pg", "private-peer"] as const) {
       const before = await snapshot();
       await assert.rejects(migrate(db, true), /migrate/);
       await migrate(db);
-      assert.deepEqual(await history(), [...previous, "006.sql", "007.sql", "008.sql"]);
+      assert.deepEqual(await history(), [...previous, "006.sql", "007.sql", "008.sql", "009.sql"]);
       assert.equal(await snapshot(), before);
       await migrate(db);
       await migrate(db, true);
