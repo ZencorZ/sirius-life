@@ -19,6 +19,8 @@ jobs:
       COMBINED_TREE: '76b0b0649d11834e96343dfca513f6d6062d3dc2'
       COMBINED_RUN: '52905315078'
       COMBINED_ATTEMPT: '1'
+      PREVIOUS_RELEASE_SHA: 4456b8838370bfab4ba72e07909a9a98fbc197da
+      PREVIOUS_RELEASE_TREE: 7cb6156497479b87e19191e9b71d8141a5c3e611
       REVIEWED_PRODUCTION: e72aadc4b7edd406acf1e305c1b655ae9414fdf0
       REVIEWED_PRODUCTION_TREE: 8a814400e8a34a61c44e8e76a5a5226e1425f0e0
     steps:
@@ -41,11 +43,20 @@ jobs:
           git -C "$CI_SOURCE" merge-base --is-ancestor "$LIFE_REVISION" origin/release/production-preview-candidate
           git -C "$CI_SOURCE" checkout --detach "$LIFE_REVISION"
           test "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION"
-          test "$(git -C "$CI_SOURCE" rev-parse HEAD^)" = "$COMBINED_SHA"
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD^)" = "$PREVIOUS_RELEASE_SHA"
+          test "$(git -C "$CI_SOURCE" rev-parse "$PREVIOUS_RELEASE_SHA^{tree}")" = "$PREVIOUS_RELEASE_TREE"
+          test "$(git -C "$CI_SOURCE" rev-parse HEAD^^)" = "$COMBINED_SHA"
+          test "$(git -C "$CI_SOURCE" rev-list --count "$PREVIOUS_RELEASE_SHA..$LIFE_REVISION")" = 1
+          git -C "$CI_SOURCE" diff --name-only "$PREVIOUS_RELEASE_SHA" "$LIFE_REVISION" | while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/production-release-prep.yml|app/deploy/production-release/README.md|app/deploy/production-release/package.sh|app/deploy/production-release/test-release.py|app/deploy/production-release/verify-archive.py) ;;
+              *) echo 'Unexpected archive-only release follow-up delta' >&2; exit 1 ;;
+            esac
+          done
           test "$(git -C "$CI_SOURCE" rev-parse "$COMBINED_SHA^{tree}")" = "$COMBINED_TREE"
           git -C "$CI_SOURCE" merge-base --is-ancestor "$REVIEWED_PRODUCTION" "$COMBINED_SHA"
           test "$(git -C "$CI_SOURCE" rev-parse "$REVIEWED_PRODUCTION^{tree}")" = "$REVIEWED_PRODUCTION_TREE"
-          test "$(git -C "$CI_SOURCE" rev-list --count "$COMBINED_SHA..$LIFE_REVISION")" = 1
+          test "$(git -C "$CI_SOURCE" rev-list --count "$COMBINED_SHA..$LIFE_REVISION")" = 2
           test -z "$(git -C "$CI_SOURCE" status --porcelain)"
           git -C "$CI_SOURCE" diff --name-only "$COMBINED_SHA" "$LIFE_REVISION" | while IFS= read -r file; do
             case "$file" in

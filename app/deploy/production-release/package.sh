@@ -12,7 +12,9 @@ umask 077
 [[ -z "${DOCKER_HOST:-}" && "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock ]]
 [[ "$CI_SOURCE" = "$RUNNER_TEMP"/life-release-* && "$CI_OUTPUT" = "$RUNNER_TEMP"/life-release-output-* &&
    "$CI_PROOF" = "$RUNNER_TEMP"/life-release-proof-* && ! -e "$CI_OUTPUT" && -f "$CI_PROOF" && ! -L "$CI_PROOF" ]]
-[[ "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION" && "$(git -C "$CI_SOURCE" rev-parse HEAD^)" = "$COMBINED_SHA" &&
+[[ "$(git -C "$CI_SOURCE" rev-parse HEAD)" = "$LIFE_REVISION" && "$(git -C "$CI_SOURCE" rev-parse HEAD^)" = "$PREVIOUS_RELEASE_SHA" &&
+   "$(git -C "$CI_SOURCE" rev-parse "$PREVIOUS_RELEASE_SHA^{tree}")" = "$PREVIOUS_RELEASE_TREE" &&
+   "$(git -C "$CI_SOURCE" rev-parse HEAD^^)" = "$COMBINED_SHA" &&
    "$(git -C "$CI_SOURCE" rev-parse "$COMBINED_SHA^{tree}")" = "$COMBINED_TREE" && -z "$(git -C "$CI_SOURCE" status --porcelain)" ]]
 source_tree=$(git -C "$CI_SOURCE" rev-parse 'HEAD^{tree}')
 app="sirius-life-production:$LIFE_REVISION"; edge="sirius-life-production-edge:$LIFE_REVISION"; browser="sirius-life-browser:$LIFE_REVISION"
@@ -87,7 +89,69 @@ if [[ "$INCLUDE_QA_BROWSER" = 1 ]]; then
   compare_live_layers "$qa" "$browser"
   write_metadata "$qa" qa-browser "$browser=$RELEASE_TESTED_BROWSER_IMAGE_ID"
 fi
+# Validate actual Docker loader behavior on this disposable runner. We do
+# not claim this is an independent clean target: layers may remain cached.
+# Only remove exact workflow-owned tags, no force/prune or other resources.
 check_ids
+owned=( "$app" "$edge" )
+if [[ "$INCLUDE_QA_BROWSER" = 1 ]]; then owned+=( "$browser" ); fi
+exact_single_tag() {
+  local name="$1"
+  docker image inspect -f '{{json .RepoTags}}' "$name" |
+    python3 -c 'import json,sys; assert json.load(sys.stdin)==[sys.argv[1]]' "$name"
+}
+list_tags() {
+  docker image ls --format '{{.Repository}}:{{.Tag}}' | awk '$0 !~ /<none>/' | LC_ALL=C sort -u
+}
+# No live synthetic runtime/data containers may be associated with these images.
+# Capture observer status before checking empty output.
+for name in "${owned[@]}"; do
+  exact_single_tag "$name"
+  users=$(docker ps -aq --filter "ancestor=$name")
+  [[ -z "$users" ]]
+done
+before_tags=$(list_tags)
+for name in "${owned[@]}"; do
+  case "$name" in
+    "$app") expected="$RELEASE_TESTED_APP_IMAGE_ID" ;;
+    "$edge") expected="$RELEASE_TESTED_EDGE_IMAGE_ID" ;;
+    "$browser") expected="$RELEASE_TESTED_BROWSER_IMAGE_ID" ;;
+    *) exit 1 ;;
+  esac
+  [[ "$(docker image inspect -f '{{.Id}}' "$name")" = "$expected" ]]
+  exact_single_tag "$name"
+  docker image rm --no-prune "$name" >/dev/null
+done
+after_remove=$(list_tags)
+expected_after=$(printf '%s\n' "$before_tags" | python3 -c 'import sys; owned=set(sys.argv[1:]); tags=set(sys.stdin.read().splitlines()); assert owned<=tags; print("\n".join(sorted(tags-owned)))' "${owned[@]}")
+[[ "$after_remove" = "$expected_after" ]]
+for name in "${owned[@]}"; do
+  if docker image inspect "$name" >/dev/null 2>&1; then echo 'Release tag still present before load'; exit 1; fi
+done
+settle
+guarded timeout -k 10 180 docker image load --input "$prod/life-images.tar.gz" >/dev/null
+if [[ "$INCLUDE_QA_BROWSER" = 1 ]]; then
+  settle
+  guarded timeout -k 10 180 docker image load --input "$qa/life-images.tar.gz" >/dev/null
+fi
+[[ "$(list_tags)" = "$before_tags" ]]
+check_ids
+for name in "${owned[@]}"; do
+  exact_single_tag "$name"
+  case "$name" in
+    "$app") entry='["node","runtime.mjs"]' ;;
+    "$edge") entry='["node","production-edge.mjs"]' ;;
+    "$browser") entry='["node","deploy/browser.mjs"]' ;;
+    *) exit 1 ;;
+  esac
+  [[ "$(docker image inspect -f '{{json .Config.Entrypoint}}' "$name")" = "$entry" ]]
+done
+compare_live_layers "$prod" "$app" "$edge"
+if [[ "$INCLUDE_QA_BROWSER" = 1 ]]; then compare_live_layers "$qa" "$browser"; fi
+# Verify archive bytes remain unchanged after Docker consumes them.
+(cd "$prod" && sha256sum -c SHA256SUMS >/dev/null)
+if [[ "$INCLUDE_QA_BROWSER" = 1 ]]; then (cd "$qa" && sha256sum -c SHA256SUMS >/dev/null); fi
+echo 'DOCKER_LOAD_ROUNDTRIP_EXACT_IDS_PASS (same disposable runner; not independent target)'
 capacity 900 8 3
 [[ -z "$(git -C "$CI_SOURCE" status --porcelain)" ]]
 cat "$prod/MANIFEST.txt" "$prod/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"

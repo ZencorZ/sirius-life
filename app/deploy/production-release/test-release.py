@@ -99,5 +99,82 @@ def archive_tests():
         print('OCI archive: production+separate QA browser, raw and gzip layers and 12 integrity/layout rejection fixtures PASS')
 
 
+def classic_fixture(defect=None):
+    """Actual Moby classic layout: two images, shared prefix, exact V1 IDs."""
+    rev='b'*40; data={};expected={};index=[];manifest=[];repos={}
+    layer1=filesystem_layer(); layer2=layer1+b'\0'*512
+    # Raw tar (including aligned zero padding) has identical diffID and blob digest.
+    diffs=[sha(layer1),sha(layer2)]
+    layers=[{'mediaType':'application/vnd.oci.image.layer.v1.tar','digest':d,'size':len(b)} for d,b in zip(diffs,(layer1,layer2))]
+    for d,b in zip(diffs,(layer1,layer2)):data[bpath(d)]=b
+    defaults=archive['GO_CONFIG_DEFAULTS']
+    def v1_record(base,chain,parent,leaf):
+        obj1=copy.deepcopy(base)
+        fields=copy.deepcopy(base)
+        if not leaf:fields.pop('os')
+        if parent:fields['parent']='sha256:'+parent
+        fields['layer_id']=chain
+        ident=sha(obj(fields))[7:]
+        obj1['id']=ident
+        if parent:obj1['parent']=parent
+        raw=obj(obj1);path=bpath(sha(raw));data[path]=raw
+        return obj1,path
+    base={'created':'1970-01-01T00:00:00Z','container_config':dict(defaults),'os':'linux'}
+    root,rootpath=v1_record(base,diffs[0],'',False)
+    chain='sha256:'+hashlib.sha256((diffs[0]+' '+diffs[1]).encode()).hexdigest()
+    leafpaths=[]
+    for name in ('production','production-edge'):
+        tag=f'sirius-life-{name}:{rev}';entrypoint={'production':'runtime.mjs','production-edge':'production-edge.mjs'}[name]
+        modern={'os':'linux','architecture':'amd64','created':'2026-01-01T00:00:00Z',
+                'config':{'User':'node','Entrypoint':['node',entrypoint]},
+                'rootfs':{'type':'layers','diff_ids':diffs}}
+        raw=obj(modern);d=sha(raw);data[bpath(d)]=raw;expected[tag]=d
+        md={'schemaVersion':2,'config':{'mediaType':'application/vnd.oci.image.config.v1+json','digest':d,'size':len(raw)},'layers':layers}
+        raw=obj(md);dg=sha(raw);data[bpath(dg)]=raw
+        index.append({'mediaType':'application/vnd.oci.image.manifest.v1+json','digest':dg,'size':len(raw),
+                      'annotations':{'io.containerd.image.name':'docker.io/library/'+tag,'org.opencontainers.image.ref.name':rev}})
+        manifest.append({'Config':bpath(d),'RepoTags':[tag],'Layers':[bpath(x) for x in diffs],'LayerSources':dict(zip(diffs,layers))})
+        repos['sirius-life-'+name]={rev:diffs[-1][7:]}
+        v1=dict(base,created=modern['created'],architecture='amd64',config=dict(defaults,**modern['config']))
+        if name=='production' and defect=='legacy-leaf-config':v1['config']['User']='root'
+        leaf,leafpath=v1_record(v1,chain,root['id'],True);leafpaths.append(leafpath)
+    def replace_record(path,change):
+        record=json.loads(data.pop(path));change(record);raw=obj(record);data[bpath(sha(raw))]=raw
+    if defect=='legacy-parent':replace_record(leafpaths[0],lambda x:x.update(parent='a'*64))
+    if defect=='legacy-id':replace_record(leafpaths[0],lambda x:x.update(id='a'*64))
+    if defect=='legacy-extra-field':replace_record(rootpath,lambda x:x.update(unexpected='x'))
+    if defect=='legacy-intermediate-default':replace_record(rootpath,lambda x:x['container_config'].update(AttachStderr=0))
+    if defect=='legacy-missing':data.pop(leafpaths[0])
+    if defect=='legacy-unmapped':
+        v1_record(base,'sha256:'+'1'*64,'',False)
+    if defect=='legacy-duplicate-id':
+        raw=obj(dict(root,created='1999-01-01T00:00:00Z'));data[bpath(sha(raw))]=raw
+    if defect=='legacy-index-tag':index[0]['annotations']['io.containerd.image.name']='docker.io/library/unexpected:latest'
+    if defect=='legacy-layer-sources':
+        manifest[0]['LayerSources']={}
+    if defect=='legacy-repository-layer':
+        repos['sirius-life-production'][rev]='a'*64
+    if defect=='legacy-missing-repositories':repos=None
+    data['oci-layout']=obj({'imageLayoutVersion':'1.0.0'})
+    data['index.json']=obj({'schemaVersion':2,'manifests':index})
+    data['manifest.json']=obj(manifest)
+    if repos is not None:data['repositories']=obj(repos)
+    return data,expected
+
+
+def classic_tests():
+    with tempfile.TemporaryDirectory() as td:
+        p=Path(td)/'classic.tar.gz'
+        data,expected=classic_fixture();write_tar(p,data)
+        result=archive['verify'](p,expected)
+        assert result['legacy_compatibility_blobs']==3 and all(len(i['layers'])==2 for i in result['images'].values())
+        for defect in ('legacy-parent','legacy-id','legacy-extra-field','legacy-intermediate-default',
+                       'legacy-leaf-config','legacy-missing','legacy-unmapped','legacy-duplicate-id',
+                       'legacy-layer-sources','legacy-repository-layer','legacy-missing-repositories','legacy-index-tag'):
+            data,expected=classic_fixture(defect);write_tar(p,data)
+            reject(lambda:archive['verify'](p,expected))
+        print('Classic Docker save compatibility: shared 2-layer chains, exact V1 identities and 12 legacy rejection fixtures PASS')
+
+
 if __name__=='__main__':
-    proof_tests();archive_tests()
+    proof_tests();archive_tests();classic_tests()
