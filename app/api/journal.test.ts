@@ -21,7 +21,7 @@ for (const mode of ["embedded", "postgres"]) {
       const codes = await invites(open(), ["bravo", "alpha"]);
       let db = open();
       await db.exec(
-        "DROP TABLE journal_proposals,journal_moods,journal_entries; DELETE FROM schema_migrations WHERE name>='004.sql'",
+        "DROP TABLE account_preferences,habit_day_states,habit_revisions,habits,task_occurrence_states,task_series_revisions,task_series,journal_proposals,journal_moods,journal_entries; DELETE FROM schema_migrations WHERE name>='004.sql'",
       );
       const owner = key();
       await db.query(
@@ -34,6 +34,10 @@ for (const mode of ["embedded", "postgres"]) {
       );
       await migrate(db);
       await migrate(db, true);
+      assert.equal(
+        Number((await db.query<{ n: string | number }>("SELECT count(*) AS n FROM account_preferences")).rows[0].n),
+        0,
+      );
       assert.deepEqual(
         (await db.query("select scopes from mcp_grants")).rows[0].scopes,
         ["tasks:read"],

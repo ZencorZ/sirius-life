@@ -1,3 +1,4 @@
+import { RecurringTaskService } from "./recurring-task-service";
 import { InboxService, inboxScopes } from "./inbox";
 import { JournalService, journalScopes } from "./journal";
 import { createServer, type IncomingMessage } from "node:http";
@@ -42,7 +43,8 @@ export async function launch(
   const csrf = secret(),
     service = new TaskService(db),
     journal = new JournalService(db),
-    inbox = new InboxService(db);
+    inbox = new InboxService(db),
+    recurring = new RecurringTaskService(db);
   // Only this issuer can resolve its opaque access tokens. Keys never leave this process.
   const provider = new Provider(issuer, {
     jwks: {
@@ -176,7 +178,7 @@ export async function launch(
           Number(req.headers["content-length"]) > 32768
         )
           return end(413);
-        return await serveTasks(req, res, actor, service, journal, inbox);
+        return await serveTasks(req, res, actor, service, journal, inbox, recurring);
       }
       if (path?.startsWith("/consent/")) {
         const i = await provider.interactionDetails(req, res);
