@@ -35,3 +35,5 @@ export function localDay(date: Date, timeZone: string) {
 export * from "./journal";
 export * from "./inbox";
 export * from "./search";
+
+export * from "./recurrence";
