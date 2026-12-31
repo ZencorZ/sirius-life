@@ -182,25 +182,72 @@ try {
  await b.page.context().addCookies([b.cookie]);
  assert.equal((await b.call("/api/tasks")).status,401);
  // The host will not start the stopped web container until the browser has
- // observed a real expected gateway error. Reads only during the outage; never
- // count an unexplained exception or timeout, an invalid payload or 4xx as down.
+ // independently observed the outage. The edge can take 15-20s to return a
+ // gateway response or close the stream, so only these read-only restart
+ // probes get a 25s maximum, still bounded by the 30s/60s phase deadlines.
  const unavailable=new Set([502,503,504]);
+ const disconnectCodes=new Map([
+  ["net::ERR_CONNECTION_RESET","connection-reset"],
+  ["net::ERR_CONNECTION_CLOSED","connection-closed"],
+  ["net::ERR_EMPTY_RESPONSE","empty-response"],
+  ["net::ERR_HTTP2_PROTOCOL_ERROR","http2-protocol"],
+ ]);
+ let probeNumber=0;
  function sameTasks(r) {
   assert.equal(r.status,200);
   assert.deepEqual(r.body,tasks);
  }
+ async function restartRead(phase,budget) {
+  const path="/api/tasks?ci_restart_probe="+(++probeNumber);
+  const url=origin+path;
+  const failures=[];
+  const capture=req=>{
+   if(req.method()==="GET"&&req.url()===url)
+    failures.push(req.failure()?.errorText);
+  };
+  const started=performance.now();
+  a.page.on("requestfailed",capture);
+  let r;
+  try {
+   r=await a.page.evaluate(async({path,sid,budget})=>{
+    let response;
+    try {
+     response=await fetch(path,{headers:{"x-session-id":sid},cache:"no-store",signal:AbortSignal.timeout(budget)});
+    } catch(error) {
+     return {status:0,body:null,cache:false,errorKind:error?.name==="TimeoutError"?"client-timeout":error?.name==="AbortError"?"client-abort":error?.name==="TypeError"?"network":"other"};
+    }
+    // Parsing/reading an invalid or interrupted successful response is an
+    // assertion failure, never an outage classification.
+    return {status:response.status,body:response.ok&&response.headers.get("content-type")?.includes("json")?await response.json():null,cache:response.headers.get("cache-control")==="no-store",errorKind:"none"};
+   },{path,sid:a.sid,budget});
+   if(r.errorKind==="network"&&failures.length===0)await delay(100);
+  } finally { a.page.off("requestfailed",capture); }
+  assert(Number.isInteger(r.status)&&r.status>=0&&r.status<=599&&(r.status===0||r.status>=100));
+  let transport;
+  if(r.errorKind==="network"&&r.status===0)transport=failures.length===1?disconnectCodes.get(failures[0])??"unknown-network":"unknown-network";
+  else if(["client-timeout","client-abort","other"].includes(r.errorKind)&&r.status===0)transport=r.errorKind;
+  else if(r.errorKind==="none"&&r.status>=100&&failures.length===0)transport="none";
+  else transport="inconsistent";
+  const elapsed=Math.round(performance.now()-started);
+  assert(Number.isInteger(elapsed)&&elapsed>=0);
+  console.log("QA restart read phase="+phase+" status="+r.status+" transport="+transport+" elapsed_ms="+elapsed);
+  assert(transport==="none"||[...disconnectCodes.values()].includes(transport));
+  return {...r,transport};
+ }
  async function awaitRead(phase,deadline) {
   const until=performance.now()+deadline;
   while(performance.now()<until){
-   const r=await a.call("/api/tasks");
+   const remaining=Math.floor(until-performance.now());
+   if(remaining<=0)break;
+   const r=await restartRead(phase,Math.min(25000,remaining));
    if(performance.now()>=until)break;
-   if(unavailable.has(r.status)){
+   if((r.status===0&&[...disconnectCodes.values()].includes(r.transport))||(unavailable.has(r.status)&&r.transport==="none")){
     if(phase==="down"){
-     console.log("PROD_RESTART_DOWN status="+r.status);
+     console.log("PROD_RESTART_DOWN status="+r.status+" transport="+r.transport);
      return;
     }
    }else{
-    sameTasks(r);
+    assert.equal(r.transport,"none");assert.equal(r.cache,true);sameTasks(r);
     if(phase==="up"){
      console.log("PROD_RESTART_UP status=200");
      return;
@@ -226,6 +273,7 @@ try {
  }
  step="restart waiting for verified stop";
  assert.equal(marker("stopped"),null);assert.equal(marker("started"),null);
+ sameTasks(await a.call("/api/tasks"));
  console.log("PROD_RESTART_READY");
  await awaitMarker("stopped","STOPPED",30000);
  assert.equal(marker("started"),null);

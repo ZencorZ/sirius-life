@@ -317,10 +317,13 @@ docker run --name "$browser" --network "$client_net" --ip 172.29.43.10 --read-on
  --mount "type=bind,src=$restart_control,dst=/run/life-restart-control,readonly" \
  --entrypoint node -i "sirius-life-browser:$LIFE_REVISION" deploy/production-browser-ci.mjs < "$input" > "$status" 2>&1 &
 runner=$!
+# Only actual HTTP gateway errors or explicitly correlated browser transport
+# disconnects may establish outage; the page cannot use a generic timeout.
+restart_down='^PROD_RESTART_DOWN (status=(502|503|504) transport=none|status=0 transport=(connection-reset|connection-closed|empty-response|http2-protocol))$'
 browser_diagnostics() {
   # Only bounded status/byte counts, presence/exact-policy flags, known TLS codes,
   # and fixed stage labels; never raw headers, body, tokens or exception messages.
-  grep -E '^QA probe [a-z0-9-]+ status=[0-9]{1,3} bytes=[0-9]+ hsts=[01] cache=(no-store|public-max-age-0|missing|other) csp=[01] cookie=[01] proof=[01] cors=[01]$|^QA tls error [a-z0-9-]+ code=[A-Z0-9_]+$|^QA failed at [a-zA-Z0-9 _-]+$|^PROD_TLS_PROBES_PASS$|^PROD_RESTART_READY$|^PROD_RESTART_DOWN status=(502|503|504)$|^PROD_RESTART_UP status=200$' "$status" >&2 || :
+  grep -E '^QA probe [a-z0-9-]+ status=[0-9]{1,3} bytes=[0-9]+ hsts=[01] cache=(no-store|public-max-age-0|missing|other) csp=[01] cookie=[01] proof=[01] cors=[01]$|^QA tls error [a-z0-9-]+ code=[A-Z0-9_]+$|^QA failed at [a-zA-Z0-9 _-]+$|^PROD_TLS_PROBES_PASS$|^PROD_RESTART_READY$|^PROD_RESTART_UP status=200$|^QA restart read phase=(down|up) status=[0-9]{1,3} transport=(none|connection-reset|connection-closed|empty-response|http2-protocol|client-timeout|client-abort|unknown-network|other|inconsistent) elapsed_ms=[0-9]{1,5}$|'"$restart_down" "$status" >&2 || :
 }
 browser_failure() {
   browser_diagnostics
@@ -334,6 +337,8 @@ until grep -qx PROD_RESTART_READY "$status"; do
   sleep 1
 done
 id=$(dc ps -q web)
+edge_id=$(dc ps -q edge)
+[[ -n "$edge_id" ]]
 dc stop -t 15 web
 [[ "$(docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' "$id")" = '0 false' ]]
 docker logs --tail 1 "$id" 2>&1 | grep -qx Stopped
@@ -342,7 +347,7 @@ publish_restart_marker stopped STOPPED
 # Hold the actual stopped state until the authenticated browser confirms a
 # gateway outage; no timing race with an assumed two-second sample window.
 limit=$((SECONDS+35))
-until grep -Eq '^PROD_RESTART_DOWN status=(502|503|504)$' "$status"; do
+until grep -Eq "$restart_down" "$status"; do
   capacity 900 8 3 && kill -0 "$runner" 2>/dev/null && (( SECONDS < limit )) || { echo 'Production browser did not observe gateway outage'; browser_failure; exit 1; }
   sleep 1
 done
@@ -365,11 +370,17 @@ if ! wait "$runner"; then
 fi
 browser_diagnostics
 grep -qx PROD_TLS_PROBES_PASS "$status"
-grep -Eq '^PROD_RESTART_DOWN status=(502|503|504)$' "$status"
+grep -Eq "$restart_down" "$status"
 grep -qx 'PROD_RESTART_UP status=200' "$status"
 grep -qx PRODUCTION_BROWSER_PASS "$status"
-[[ "$(dc ps -q web)" = "$id" ]]
+[[ "$(dc ps -q web)" = "$id" && "$(dc ps -q edge)" = "$edge_id" ]]
 [[ "$(docker inspect -f '{{.State.Running}} {{.State.OOMKilled}}' "$id")" = 'true false' ]]
+# Keep both health checks inside the same existing 90-second recovery budget.
+until [[ "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = healthy && "$(docker inspect -f '{{.State.Health.Status}}' "$edge_id")" = healthy ]]; do
+  capacity 900 8 3 && (( SECONDS < limit )) || { echo 'Production web/edge health did not recover within bounds'; browser_failure; exit 1; }
+  sleep 1
+done
+capacity 900 8 3 && (( SECONDS < limit )) || { echo 'Production recovery exceeded bounds'; browser_failure; exit 1; }
 docker logs "$caddy" > "$LIFE_PROD_SECRET_DIR/caddy.log" 2>&1
 docker logs "$(dc ps -q web)" > "$LIFE_PROD_SECRET_DIR/web.log" 2>&1
 docker logs "$(dc ps -q edge)" > "$LIFE_PROD_SECRET_DIR/edge.log" 2>&1
