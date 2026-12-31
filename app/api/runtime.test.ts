@@ -5,7 +5,9 @@ import { runtimeConfig } from "./runtime-config";
 import { embedded } from "./database";
 import { server } from "./server";
 import { migrate } from "./migrations";
-import { mkdtemp, writeFile, unlink, rmdir } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, unlink, rmdir, rm } from "node:fs/promises";
+import { registerStaticFiles } from "./start";
+import { secret } from "./tokens";
 import { tmpdir } from "node:os";
 
 test("server settings reject production, external hosts, implicit modes and missing credentials", async (t) => {
@@ -95,4 +97,41 @@ test("liveness survives schema drift, readiness fails closed without repairing o
   await get("ready", 503);
   await get("live", 204);
   await assert.rejects(migrate(db, true), /history mismatch/);
+});
+
+test("secure static HTML and assets preserve the server no-store policy", async (t) => {
+  const root = await mkdtemp(resolve(tmpdir(), "life-static-cache-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(resolve(root, "assets"));
+  await writeFile(resolve(root, "index.html"), "<!doctype html><title>Synthetic</title>");
+  await writeFile(resolve(root, "assets/app.js"), "export const synthetic = true;");
+  const proof = secret();
+  const proxy = { origin: "https://life.example.test", peer: "127.0.0.1", proof };
+  const db = embedded();
+  await migrate(db);
+  const app = await server(db, proxy);
+  t.after(() => app.close());
+  await registerStaticFiles(app, root);
+  const headers = {
+    host: "life.example.test",
+    "x-forwarded-proto": "https",
+    "x-forwarded-for": "192.0.2.1",
+    "x-life-proxy": proof,
+  };
+  const get = async (url: string, method: "GET" | "HEAD" = "GET", extra: Record<string, string> = {}) => {
+    const response = await app.inject({ method, url, remoteAddress: proxy.peer, headers: { ...headers, ...extra } });
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.equal(response.headers["content-security-policy"], "frame-ancestors 'none'");
+    return response;
+  };
+  const html = await get("/");
+  assert.equal(html.statusCode, 200);
+  assert.match(html.body, /Synthetic/);
+  const asset = await get("/assets/app.js");
+  assert.equal(asset.statusCode, 200);
+  assert.match(asset.body, /synthetic/);
+  assert.equal((await get("/", "HEAD")).statusCode, 200);
+  assert.ok(html.headers.etag);
+  assert.equal((await get("/", "GET", { "if-none-match": String(html.headers.etag) })).statusCode, 304);
+  assert.equal((await get("/", "GET", { host: "wrong.example.test" })).statusCode, 403);
 });

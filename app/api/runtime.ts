@@ -2,7 +2,8 @@ import { deliver } from "./delivery";
 import { fileURLToPath } from "node:url";
 import { access } from "node:fs/promises";
 import { runtimeConfig } from "./runtime-config";
-import { connectPostgres } from "./database";
+import { connectPostgres, connectProductionPostgres } from "./database";
+import type { RuntimeCommand } from "./production-config";
 import { migrate } from "./migrations";
 import { start } from "./start";
 
@@ -16,14 +17,16 @@ async function run() {
         !["serve", "migrate", "check-schema"].includes(command)
   )
     throw Error("Unknown command");
-  const config = await runtimeConfig(process.env);
+  const config = await runtimeConfig(process.env, command as RuntimeCommand);
   if (command === "serve")
     await access(new URL("./public/index.html", import.meta.url));
-  const db = connectPostgres(config.pg);
+  const db = config.kind === "production"
+    ? await connectProductionPostgres(config)
+    : connectPostgres(config.pg);
   if (command !== "serve") {
     try {
       if (admin) {
-        if (!config.proxy || process.stdin.isTTY) throw Error();
+        if ((!config.proxy && config.kind !== "production") || process.stdin.isTTY) throw Error();
         await migrate(db, true);
         let login = "";
         for await (const chunk of process.stdin) {
@@ -50,6 +53,7 @@ async function run() {
   const { app, url } = await start(config.port, db, {
     host: config.host,
     proxy: config.proxy,
+    production: config.kind === "production" ? config : undefined,
     root: fileURLToPath(new URL("./public/", import.meta.url)),
   });
   let stopping = false;

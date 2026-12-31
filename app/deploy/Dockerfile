@@ -23,3 +23,18 @@ RUN node --input-type=module -e "import {hash,verify} from 'argon2'; if(!await v
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["node","runtime.mjs"]
 CMD ["serve"]
+
+# Production targets are separate from synthetic staging and browser images.
+FROM base AS production
+COPY --from=deps /life/ ./
+USER node
+RUN node --input-type=module -e "import {hash,verify} from 'argon2'; if(!await verify(await hash('synthetic'),'synthetic')) process.exit(1)"
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["node","runtime.mjs"]
+CMD ["serve"]
+
+FROM base AS production-edge
+COPY deploy/production-edge.mjs ./
+USER node
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["node","production-edge.mjs"]

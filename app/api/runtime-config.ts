@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
+import { productionConfig, type RuntimeCommand } from "./production-config";
 
 const port = z
   .string()
@@ -8,7 +9,7 @@ const port = z
   .transform(Number)
   .pipe(z.number().max(65535));
 const identifier = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/);
-// This build is deliberately limited to isolated loopback staging.
+// Existing local/test schema remains limited to isolated loopback staging.
 const settings = z.object({
   NODE_ENV: z.literal("test"),
   LIFE_MODE: z.enum(["server", "secure-staging"]),
@@ -22,7 +23,8 @@ const settings = z.object({
   LIFE_PG_PASSWORD: z.never().optional(),
   LIFE_MCP_ENABLED: z.literal("false"),
 });
-export async function runtimeConfig(env: NodeJS.ProcessEnv) {
+export async function runtimeConfig(env: NodeJS.ProcessEnv, command?: RuntimeCommand) {
+  if (env.NODE_ENV === "production") return productionConfig(env, command);
   const parsed = settings.safeParse(env);
   if (!parsed.success) throw Error("Invalid local server settings");
   const c = parsed.data;
@@ -54,6 +56,7 @@ export async function runtimeConfig(env: NodeJS.ProcessEnv) {
   )
     throw Error("Unexpected proxy settings");
   return {
+    kind: "local" as const,
     proxy,
     host: c.LIFE_BIND_HOST,
     port: c.LIFE_PORT,
