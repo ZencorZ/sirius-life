@@ -81,6 +81,17 @@ before any edit. Candidate site-local contract (synthetic example):
 ```caddyfile
 life.example.test {
     route {
+        # Life-only HTTP/1.x: defer until reverse_proxy response headers exist.
+        @http1 protocol http/1.1
+        header @http1 {
+            Connection close
+            defer
+        }
+        @http10 protocol http/1.0
+        header @http10 {
+            Connection close
+            defer
+        }
         @wrong expression `{http.request.tls.server_name} != "life.example.test" || {http.request.host} != "life.example.test" || {http.request.scheme} != "https"`
         respond @wrong 403
         @internal path /health /health/* /admin /admin/* /api/admin /api/admin/* /api/access /api/access/* /mcp /mcp/*
@@ -120,6 +131,19 @@ fully read, the private edge additionally bounds upstream connect/response heade
 12s before its existing 15s incoming idle limit. If headers have not been sent, it
 returns an empty no-store 504 on timeout or 502 on upstream connection failure; a
 truncated already-started response is aborted, never presented as successful.
+For this preview, the Life site deliberately closes HTTP/1.0 and HTTP/1.1 client connections after
+response using the deferred, protocol-specific `Connection: close` policy above. Native
+Caddy 2.11.9 can normalize incoming CL+TE framing and otherwise reuse the connection;
+synthetic ambiguous requests with HTTP/1.1 default persistence and HTTP/1.0 explicit
+keepalive followed by a pipelined second register were observed to yield a second
+response without the matching policy. An immediate response header alone or a
+nonmatching broad matcher did not enforce closure. The deferred policy must be independently verified on
+the actual target version: exactly one denial/no second registration or session, valid
+ordinary HTTP/1.1 still succeeds with explicit close, and HTTP/2 persistent auth/browser
+traffic remains normal with no Connection header. The tradeoff is no HTTP/1.x keepalive
+on Life only, not a global listener change. If a target proxy cannot enforce this safely,
+stop release and review an isolated Life listener instead. Do not copy disposable wire
+listener global settings to a shared server.
 Do not change global server timeouts, other sites or Finance. Verify bounded failure during a genuinely stopped
 Life backend through both CA-validated HTTPS clients and subsequent browser recovery;
 never treat a client timeout itself as proof of gateway failure.
