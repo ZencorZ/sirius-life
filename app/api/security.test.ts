@@ -1,3 +1,4 @@
+import { dropFinanceFixture } from "./finance-test-fixture";
 import { hash } from "argon2";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,6 +28,7 @@ for (const kind of ["embedded", "pg", "private-peer"] as const) {
       const open = () => f?.open() ?? embedded(path);
       let db = open();
       await migrate(db);
+      await dropFinanceFixture(db);
       await db.exec(
         "DROP TABLE account_preferences,habit_day_states,habit_revisions,habits,task_occurrence_states,task_series_revisions,task_series,auth_limits; ALTER TABLE auth_tokens DROP COLUMN invite_login, DROP COLUMN revoked_at; ALTER TABLE sessions DROP COLUMN secure_web; DELETE FROM schema_migrations WHERE name>='006.sql'",
       );
@@ -92,7 +94,7 @@ for (const kind of ["embedded", "pg", "private-peer"] as const) {
       const before = await snapshot();
       await assert.rejects(migrate(db, true), /migrate/);
       await migrate(db);
-      assert.deepEqual(await history(), [...previous, "006.sql", "007.sql", "008.sql", "009.sql", "010.sql"]);
+      assert.deepEqual(await history(), [...previous, "006.sql", "007.sql", "008.sql", "009.sql", "010.sql", "011.sql"]);
       assert.equal(await snapshot(), before);
       await migrate(db);
       await migrate(db, true);

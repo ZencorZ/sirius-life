@@ -1,3 +1,4 @@
+import { dropFinanceFixture } from "./finance-test-fixture";
 import { accounts, invites } from "./accounts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -22,7 +23,7 @@ test("PostgreSQL: independent clients, concurrent receipts, versions, isolation 
   await Promise.all([migrate(db), migrate(peer)]);
   assert.equal(
     (await db.query("select name from schema_migrations")).rows.length,
-    10,
+    11,
   );
   await assert.rejects(
     db.transaction(async (tx) => {
@@ -33,7 +34,7 @@ test("PostgreSQL: independent clients, concurrent receipts, versions, isolation 
   );
   assert.equal(
     (await peer.query("select name from schema_migrations")).rows.length,
-    10,
+    11,
   );
   const send = await accounts(app, tokens);
   const create = {
@@ -114,6 +115,7 @@ test("PostgreSQL: migrate unversioned data, reject drift", async (t) => {
     await db.close();
     await drop();
   });
+  await dropFinanceFixture(db);
   await db.query("DROP TABLE schema_migrations");
   const owner = randomUUID(),
     id = randomUUID();

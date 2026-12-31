@@ -76,7 +76,7 @@ async function snapshot(db: Sql, ts: string[], after = false) {
   const result = [];
   for (const t of ts) {
     const filter =
-      after && t === "schema_migrations" ? "WHERE name NOT IN ('009.sql','010.sql')" : "";
+      after && t === "schema_migrations" ? "WHERE name NOT IN ('009.sql','010.sql','011.sql')" : "";
     const rows = (
       await db.query<{ row: string }>(
         `SELECT to_jsonb(t)::text AS row FROM ${t} t ${filter} ORDER BY to_jsonb(t)::text COLLATE "C"`,
@@ -94,6 +94,7 @@ async function count(
     | "habit_revisions"
     | "habit_day_states"
     | "account_preferences"
+    | "finance_accounts" | "finance_events" | "finance_postings"
     | "tasks"
     | "completions"
     | "journal_entries",
@@ -111,7 +112,7 @@ const daily = (start_day: string) => ({
 for (const mode of ["embedded", "postgres"]) {
   if (mode === "postgres" && !process.env.LIFE_PG_PASSWORD) continue;
   test(
-    "Habits " + mode + ": populated 008 -> 010 preserves every old table",
+    "Habits " + mode + ": populated 008 -> 011 preserves every old table",
     async (t) => {
       const f = await fresh(mode),
         db = f.open();
@@ -142,6 +143,7 @@ for (const mode of ["embedded", "postgres"]) {
         [
           ...beforeTables,
           "account_preferences",
+          "finance_accounts", "finance_events", "finance_postings",
           "habits",
           "habit_revisions",
           "habit_day_states",
@@ -150,13 +152,14 @@ for (const mode of ["embedded", "postgres"]) {
       assert.deepEqual(await snapshot(db, beforeTables, true), before);
       assert.deepEqual(
         (await db.query<{ name: string }>("SELECT name FROM schema_migrations ORDER BY name")).rows.map((r) => r.name),
-        ["001.sql","002.sql","003.sql","004.sql","005.sql","006.sql","007.sql","008.sql","009.sql","010.sql"],
+        ["001.sql","002.sql","003.sql","004.sql","005.sql","006.sql","007.sql","008.sql","009.sql","010.sql","011.sql"],
       );
       for (const n of [
         "habits",
         "habit_revisions",
         "habit_day_states",
         "account_preferences",
+        "finance_accounts", "finance_events", "finance_postings",
       ] as const)
         assert.equal(await count(db, n), 0);
     },
