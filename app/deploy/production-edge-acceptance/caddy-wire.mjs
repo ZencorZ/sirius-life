@@ -46,8 +46,8 @@ function decodeBody(body, headers) {
     pieces.push(body.subarray(p,p+size)); p+=size+2;
   }
 }
-function parse(raw) {
-  if(!raw.length) return {status:0,headers:new Map(),body:Buffer.alloc(0)};
+function parse(raw,{allowTruncated431=false}={}) {
+  if(!raw.length) return {status:0,headers:new Map(),body:Buffer.alloc(0),responses:0,truncated431:false};
   const sep=raw.indexOf("\r\n\r\n");
   assert(sep>=0,"incomplete HTTP response");
   const [line,...fields]=raw.subarray(0,sep).toString("latin1").split("\r\n");
@@ -60,9 +60,17 @@ function parse(raw) {
     const k=field.slice(0,i).toLowerCase(), v=field.slice(i+1).trim();
     headers.set(k,[...(headers.get(k)||[]),v]);
   }
-  return {status,headers,body:decodeBody(raw.subarray(sep+4),headers)};
+  const rawBody=raw.subarray(sep+4);
+  // Native Caddy/edge can close a rejected oversized-header connection
+  // after complete 431 headers but before the empty chunk terminator.
+  // This narrow denial-only exception is never valid for success, a body
+  // with bytes, missing headers, a client timeout or another test case.
+  const truncated431=allowTruncated431&&status===431&&rawBody.length===0&&
+    headers.get("transfer-encoding")?.length===1&&headers.get("transfer-encoding")[0].toLowerCase()==="chunked"&&
+    !headers.has("content-length")&&headers.get("connection")?.length===1&&headers.get("connection")[0].toLowerCase()==="close";
+  return {status,headers,body:truncated431?Buffer.alloc(0):decodeBody(rawBody,headers),responses:[...raw.toString("latin1").matchAll(/HTTP\/1\.[01] [2-5][0-9]{2}\b/g)].length,truncated431};
 }
-function rawTLS(initial,{servername=hostname,timeout=5000,trickle}={}) {
+function rawTLS(initial,{servername=hostname,timeout=5000,trickle,allowTruncated431=false}={}) {
   return new Promise((resolve,reject)=>{
     const started=Date.now();
     const socket=connect({host:target,port:443,localAddress,servername,ca,rejectUnauthorized:true,ALPNProtocols:["http/1.1"]});
@@ -72,7 +80,7 @@ function rawTLS(initial,{servername=hostname,timeout=5000,trickle}={}) {
       settled=true;clearTimeout(deadline);clearInterval(t);socket.destroy();
       if(!secure) return reject(error || new Error("synthetic TLS never established"));
       if(error && !["ECONNRESET","EPIPE"].includes(error.code)) return reject(error);
-      try{resolve({...parse(Buffer.concat(chunks,size)),elapsed:Date.now()-started});}catch(e){reject(e);}
+      try{resolve({...parse(Buffer.concat(chunks,size),{allowTruncated431}),elapsed:Date.now()-started});}catch(e){reject(e);}
     };
     const deadline=setTimeout(()=>finish(new Error("synthetic Caddy wire timeout")),timeout);
     socket.once("secureConnect",()=>{
@@ -92,12 +100,30 @@ function rawTLS(initial,{servername=hostname,timeout=5000,trickle}={}) {
 }
 function deny(r,allowed=[400,403,413,431,502]) {
   assert(allowed.includes(r.status),"malformed synthetic request not rejected: "+r.status);
-  assert(!r.headers.has("set-cookie") && !r.headers.has("x-life-proxy"));
+  assert.equal(r.responses,r.status===0?0:1,"unexpected additional response");
+  assert(!r.headers.has("set-cookie") && !r.headers.has("x-life-proxy") && !r.headers.has("access-control-allow-origin"));
+}
+// Only fixed labels, numeric status/byte/time and header-presence flags.
+function reportCase(label,r) {
+  console.log("QA wire case="+label+" status="+r.status+" bytes="+r.body.length+" responses="+r.responses+" truncated431="+Number(r.truncated431)+" cookie="+Number(r.headers.has("set-cookie"))+" proof="+Number(r.headers.has("x-life-proxy"))+" cors="+Number(r.headers.has("access-control-allow-origin"))+" csp="+Number(r.headers.has("content-security-policy"))+" elapsed_ms="+r.elapsed);
+  return r;
+}
+function timedBodyDeny(r) {
+  // Caddy 2.11.9 can explicitly return 499 on canceled incoming bodies.
+  // This is a timed incomplete body, never an accepted registration or a
+  // client-side outer timeout. A 499 must be empty and carry no auth data.
+  deny(r,[0,400,408,413,499,502,504]);
+  if(r.status===499||r.status===504)assert(r.body.length===0&&!r.headers.has("content-security-policy"));
+  assert(r.elapsed>1000&&r.elapsed<24500,"incomplete body did not exercise bounded ingress timeout");
 }
 let stage="synthetic TLS";
 try {
-  const positive=await rawTLS(wire("GET","/",standard));
-  assert.equal(positive.status,200);
+  // A normal HTTP/1.1 client may request persistence; the Life-only site
+  // deliberately closes after the complete successful response.
+  const positive=await rawTLS(wire("GET","/",["Host: "+hostname]));
+  assert.equal(positive.status,200);assert.equal(positive.responses,1);
+  assert.deepEqual(positive.headers.get("connection")?.map(x=>x.toLowerCase()),["close"]);
+  assert.deepEqual(positive.headers.get("cache-control"),["no-store"]);
   assert.equal(positive.headers.get("strict-transport-security")?.[0],"max-age=31536000");
   assert.equal(positive.headers.get("content-security-policy")?.[0],"frame-ancestors 'none'");
   await assert.rejects(rawTLS(wire("GET","/",standard),{servername:"wrong.example.test"}));
@@ -131,6 +157,7 @@ try {
   ],payload));
   deny(baseline,[400]);
   stage="malformed headers";
+  const labels=["duplicate-origin","duplicate-host","duplicate-cookie-field","duplicate-cookie-name","duplicate-csrf","duplicate-session","duplicate-idempotency","conflicting-content-length","conflicting-transfer-encoding","oversized-header","oversized-body"];
   const variants=[
     [...clean,"Origin: https://evil.example.test"],
     [...clean,"Host: evil.example.test"],
@@ -146,14 +173,48 @@ try {
   ];
   for (let i=0;i<variants.length;i++) {
     // Send full over-cap body; the early rejection may close the connection.
-    const body=i===variants.length-1?payload.padEnd(32769,"x"):payload;
-    const r=await rawTLS(wire("POST","/api/auth/register",variants[i],body));
+    // Finish the invalid chunk-size line so this is a parser test, not a
+    // partial upload. The original unterminated body is tested separately.
+    const body=i===variants.length-1?payload.padEnd(32769,"x"):i===8?payload+"\r\n":payload;
+    stage="malformed "+labels[i];
+    const r=reportCase(labels[i],await rawTLS(wire("POST","/api/auth/register",variants[i],body),{allowTruncated431:i===9}));
     deny(r,[0,400,403,413,431,502]);
   }
-  // Body framing with unsupported transfer coding or incomplete chunk-size.
   const chunked=clean.filter(h=>!h.startsWith("Content-Length:"));
-  deny(await rawTLS(wire("POST","/api/auth/register",[...chunked,"Transfer-Encoding: gzip, chunked"],"2\r\n{}\r\n0\r\n\r\n")));
-  deny(await rawTLS(wire("POST","/api/auth/register",[...chunked,"Transfer-Encoding: chunked"],"invalid\r\n")));
+  stage="unsupported transfer coding";
+  // Caddy's HTTP/1 parser returns 501 for an unsupported transfer coding.
+  deny(reportCase("unsupported-coding",await rawTLS(wire("POST","/api/auth/register",[...chunked,"Transfer-Encoding: gzip, chunked"],"2\r\n{}\r\n0\r\n\r\n"))),[400,403,413,431,501,502]);
+  stage="complete invalid chunk";
+  deny(reportCase("complete-invalid-chunk",await rawTLS(wire("POST","/api/auth/register",[...chunked,"Transfer-Encoding: chunked"],"invalid\r\n"))));
+  stage="well-framed CL TE ambiguity";
+  // Go's HTTP/1 parser may normalize CL+TE by honoring chunk framing and
+  // stripping CL. Never accept an authorized registration or a smuggled
+  // second request: the first lacks CSRF and requests ordinary HTTP/1.1
+  // persistence (no Connection: close). RFC 9112 requires closure after
+  // CL+TE regardless; the appended valid request must get no second response
+  // or DB hit.
+  const ambiguous=clean.filter(h=>!h.startsWith("X-CSRF-Token:")&&!h.startsWith("Connection:")).concat("Transfer-Encoding: chunked");
+  const framed=Buffer.byteLength(payload).toString(16)+"\r\n"+payload+"\r\n0\r\n\r\n";
+  const conflict=reportCase("well-framed-conflict",await rawTLS(wire("POST","/api/auth/register",ambiguous,framed)+wire("POST","/api/auth/register",clean,payload)));
+  deny(conflict,[400,403]);assert.equal(conflict.responses,1);
+  assert.deepEqual(conflict.headers.get("connection")?.map(x=>x.toLowerCase()),["close"]);
+  const length=conflict.headers.get("content-length");
+  if(length)assert.deepEqual(length,[String(conflict.body.length)]);
+  stage="HTTP1 zero conflicting framing";
+  const legacy=ambiguous.concat("Connection: keep-alive");
+  const legacyFirst=wire("POST","/api/auth/register",legacy,framed).replace(" HTTP/1.1\r\n"," HTTP/1.0\r\n");
+  const legacyConflict=reportCase("http10-conflict",await rawTLS(legacyFirst+wire("POST","/api/auth/register",clean,payload)));
+  deny(legacyConflict,[0,400,403,413,431,501,502]);
+  if(legacyConflict.status!==0){
+    assert.equal(legacyConflict.responses,1);
+    // HTTP/1.0 defaults to close unless explicitly kept alive; no response
+    // is allowed to negotiate another persistent request here.
+    assert(!legacyConflict.headers.get("connection")?.some(x=>x.toLowerCase()!=="close"));
+    const legacyLength=legacyConflict.headers.get("content-length");
+    if(legacyLength)assert.deepEqual(legacyLength,[String(legacyConflict.body.length)]);
+  }
+  stage="incomplete conflicting body";
+  timedBodyDeny(reportCase("incomplete-conflict",await rawTLS(wire("POST","/api/auth/register",variants[8],payload),{timeout:24500})));
   stage="slow ingress";
   // Hold a partial header/body and continuously trickle bytes. These are
   // not simple idle connection tests. Otherwise an idle timeout is enough.
@@ -164,13 +225,16 @@ try {
     rawTLS(slowHeader,{timeout:44500,trickle:"x"}),
     rawTLS(slowBody,{timeout:24500,trickle:"x"}),
   ]);
+  reportCase("slow-header",head);reportCase("slow-body",body);
   deny(head,[0,400,408,431,502]);
-  deny(body,[0,400,408,413,502,504]);
-  assert(head.elapsed>1000&&head.elapsed<44500&&body.elapsed>1000&&body.elapsed<24500,"probe did not exercise a sustained ingress trickle");
+  timedBodyDeny(body);
+  assert(head.elapsed>1000&&head.elapsed<44500,"probe did not exercise a sustained ingress trickle");
   assert.equal((await rawTLS(wire("GET","/",standard))).status,200);
   // No values, headers, response body, seed, cookies or invite are printed.
   console.log("SYNTHETIC_CADDY_WIRE_PASS");
-} catch {
+} catch(error) {
+  const category=error?.message==="synthetic Caddy wire timeout"?"timeout":error?.message==="incomplete HTTP response"?"incomplete-response":error?.message==="synthetic TLS never established"?"tls":"other";
+  console.error("Synthetic Caddy wire error category="+category);
   console.error("Synthetic Caddy wire gate failed at "+stage);
   process.exitCode=1;
 }

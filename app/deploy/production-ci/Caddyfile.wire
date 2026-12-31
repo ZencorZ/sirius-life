@@ -12,6 +12,16 @@
 life.example.test {
  tls /run/life-caddy/certificate /run/life-caddy/tls_key
  route {
+  @http1 protocol http/1.1
+  header @http1 {
+   Connection close
+   defer
+  }
+  @http10 protocol http/1.0
+  header @http10 {
+   Connection close
+   defer
+  }
   @wrong expression `{http.request.tls.server_name} != "life.example.test" || {http.request.host} != "life.example.test" || {http.request.scheme} != "https"`
   respond @wrong 403
   @internal path /health /health/* /admin /admin/* /api/admin /api/admin/* /api/access /api/access/* /mcp /mcp/*

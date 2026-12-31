@@ -119,8 +119,10 @@ PY
     state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$wire_client")
     [[ "$(docker inspect -f '{{.Image}}' "$wire_client")" = "$image_id" &&
        "$(docker image inspect -f '{{.Id}}' "sirius-life-production:$LIFE_REVISION")" = "$image_id" ]]
+    # Fixed safe case diagnostics only; never raw client logs or payloads.
+    grep -E '^QA wire case=[a-z0-9-]+ status=[0-9]{1,3} bytes=[0-9]{1,5} responses=[0-9]{1,3} truncated431=[01] cookie=[01] proof=[01] cors=[01] csp=[01] elapsed_ms=[0-9]{1,5}$' "$log" || :
     if [[ "$code" != 0 || "$state" != 'exited 0 false' ]] || ! grep -qx 'SYNTHETIC_CADDY_WIRE_PASS' "$log"; then
-      grep -E '^Synthetic Caddy wire gate failed at [a-zA-Z0-9 _-]+$' "$log" >&2 || :
+      grep -E '^Synthetic Caddy wire gate failed at [a-zA-Z0-9 _-]+$|^Synthetic Caddy wire error category=(timeout|incomplete-response|tls|other)$' "$log" >&2 || :
       echo 'Actual synthetic Caddy wire client failed' >&2
       return 1
     fi

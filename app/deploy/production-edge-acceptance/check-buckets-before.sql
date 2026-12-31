@@ -8,4 +8,6 @@ SELECT NOT EXISTS (
   SELECT 1 FROM expected e
   JOIN public.auth_limits a
     ON a.bucket=encode(sha256(convert_to('register:ip:'||e.ip,'UTF8')),'hex')
+) AND NOT EXISTS (
+  SELECT 1 FROM public.users WHERE left(login,8)='qa_edge_'
 );
