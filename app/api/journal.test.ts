@@ -21,7 +21,7 @@ for (const mode of ["embedded", "postgres"]) {
       const codes = await invites(open(), ["bravo", "alpha"]);
       let db = open();
       await db.exec(
-        "DROP TABLE journal_proposals,journal_moods,journal_entries; DELETE FROM schema_migrations WHERE name>='004.sql'",
+        "DROP TABLE task_occurrence_states,task_series,journal_proposals,journal_moods,journal_entries; DELETE FROM schema_migrations WHERE name>='004.sql'",
       );
       const owner = key();
       await db.query(

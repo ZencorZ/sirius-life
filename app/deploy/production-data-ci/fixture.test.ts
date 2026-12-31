@@ -15,13 +15,13 @@ const previous = [
   "mcp_grants", "mcp_proposals", "receipts", "schema_migrations",
   "sessions", "tasks", "users",
 ];
-const full = [...previous, "auth_limits"].sort();
+const full = [...previous, "auth_limits", "task_occurrence_states", "task_series"].sort();
 const sqlFile = async (name: string) =>
   (await readFile(new URL(name, import.meta.url), "utf8"))
     .replaceAll("\r\n", "\n").replace(/^\\set ON_ERROR_STOP on\n/m, "");
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
-test("true populated 005 fixture upgrades, preserves all old table content, and populates 006 state", async t => {
+test("true populated 005 fixture upgrades, preserves all old table content, and populates 006 and 007 state", async t => {
   const db = embedded();
   t.after(() => db.close());
   await db.exec("CREATE TABLE schema_migrations(name text PRIMARY KEY,digest text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())");
@@ -48,7 +48,7 @@ test("true populated 005 fixture upgrades, preserves all old table content, and 
       if(flavor==="preserved") {
         if(table==="auth_tokens")json+="-'invite_login'-'revoked_at'";
         if(table==="sessions")json+="-'secure_web'";
-        if(table==="schema_migrations")filter="WHERE name<>'006.sql'";
+        if(table==="schema_migrations")filter="WHERE name NOT IN ('006.sql','007.sql')";
       }
       const rows=(await db.query<{row:string}>(`SELECT (${json})::text AS row FROM public.${table} t ${filter} ORDER BY (${json})::text COLLATE "C"`)).rows;
       assert.ok(rows.length>0,table);
@@ -80,9 +80,12 @@ test("true populated 005 fixture upgrades, preserves all old table content, and 
   assert.deepEqual(owners.map(r=>r.login),["data_gate_a","data_gate_b"]);
   assert.ok(await verify(owners[0].password_hash,pwA)); assert.ok(await verify(owners[1].password_hash,pwB));
   assert.equal((await db.query("SELECT * FROM auth_limits")).rows.length,0);
+  assert.equal((await db.query("SELECT * FROM task_series")).rows.length,0);
+  assert.equal((await db.query("SELECT * FROM task_occurrence_states")).rows.length,0);
   await db.exec(await sqlFile("./post-upgrade-seed.sql"));
+  await db.exec(await sqlFile("./post-007-seed.sql"));
   const snapshot=await manifest(full,"full");
-  assert.equal(snapshot.length,16);
+  assert.equal(snapshot.length,18);
   await db.query("INSERT INTO tasks(owner_id,id,title,day,show_on_calendar) VALUES('00000000-0000-4000-8000-000000000001','90000000-0000-4000-8000-000000000001','Synthetic post-snapshot canary','2026-01-04',false)");
   const after=await manifest(full,"full");
   assert.deepEqual(after.filter(r=>r[0]!=="tasks"),snapshot.filter(r=>r[0]!=="tasks"));

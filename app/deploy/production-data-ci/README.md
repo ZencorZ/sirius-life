@@ -48,11 +48,12 @@ invitation tokens, files or production artifacts are uploaded.
    Verify check-schema denies the old history. Invoke the candidate's actual compiled
    production `migrate`, apply reviewed grants, rerun migrate and check-schema. Compare
    count + sorted canonical JSON row hash for all preexisting tables including history,
-   excluding only 006's new columns and appended history row. Explicitly verify all
+   excluding only 006's new columns and appended 006/007 history rows. Explicitly verify all
    legacy sessions have secure_web=false, unused legacy unbound invite is revoked,
    consumed invite/reset preserved and fresh auth_limits empty. Populate 006-only
-   secure session, bound invite and rate-limit fixture rows; all 16 public tables now
-   have records.
+   secure session, bound invite and rate-limit fixture rows; verify both 007 recurrence
+   tables are empty before explicit synthetic seeding with owner-scoped series and
+   occurrence completion/reopen states. All 18 public tables then have records.
 2. With no source writer running, take exact all-table counts and deterministic sorted
    full-row hashes, then native `pg_dump -Fc -n public` as migrator. Keep exact plaintext
    checksum; create one random 256-bit synthetic key, use standard Node AES-256-GCM
@@ -74,7 +75,7 @@ invitation tokens, files or production artifacts are uploaded.
    data or constraints. Verify migration role has schema CREATE/USAGE but no database
    CREATE before and after the restore; recovery public schema must be initially empty.
    Apply reviewed grants and actual compiled check-schema as its app role.
-   Compare all 16 full table row counts and content digests to the captured backup
+   Compare all 18 full table row counts and content digests to the captured backup
    snapshot. Verify the source-only canary remains in the source and is absent from
    recovered data, exact source/recovery markers differ (do not restore the old
    administrative identity schema). Inspect independent actual networks, volumes,
@@ -123,3 +124,5 @@ pre-update snapshots, and recovery preserving new records, revoked sessions and
 separate production identity. No activity on Finance data, namespace, volume, proxy,
 ports, backups or other infrastructure. No production artifact, merge or deployment
 authorization follows from this synthetic helper.
+
+Migration 007 extends the **next-source** all-table manifest, exact TOC set and negative app/issuer ACL checks. The original PR20 artifact and pinned reviewed hashes are unchanged at the original revision; the newer source requires its own independent gate review, pins and hosted verification before any release.

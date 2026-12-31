@@ -37,3 +37,4 @@ export * from "./inbox";
 export * from "./search";
 
 export * from "./recurrence";
+export * from "./recurring-task";
