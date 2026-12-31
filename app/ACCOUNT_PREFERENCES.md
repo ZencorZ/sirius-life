@@ -266,3 +266,48 @@ conflict, stale version and unavailable capability; re-read before retry.
 MCP audits record status/version/key, never content. This slice does not connect the adapter to the launcher or change OAuth scopes,
 production registration, grants or external MCP exposure. Domain operations and data
 are unaffected by display preferences.
+
+## DEV web settings client (capability-gated)
+
+The frontend implements account settings with explicit save/cancel, hidden
+module projection, group ordering, version conflicts and exact-key retry.
+It only probes the DEV settings endpoints when the authenticated account
+response advertises the exact boolean `accountPreferences: true`. Missing
+or false capability preserves legacy navigation and legacy search without
+probing preferences. An advertised capability followed by HTTP 404 or another
+non-success response fails closed; it does not switch back to legacy or
+reveal previously hidden modules. Authentication failure ends the session.
+
+This UI-only slice does not implement or enable the separate trusted server
+capability, change production routes, authorization or scopes, or enable
+external MCP. By itself, this branch does not expose a working settings page
+against an unmodified server. The generic synthetic frontend fixture exercises
+the capability contract without requiring a deployed server. Real end-to-end
+DEV acceptance requires the corresponding reviewed server capability and DEV
+adapter. Production activation and protected deployment are separate gates.
+
+## Integrated DEV frontend capability contract
+
+The cumulative frontend includes task schedules, the optional habits UI,
+and account preferences. The habits build mode alone does not grant
+access or activate the feature. Both an authenticated positive settings
+capability and an explicit available/visible habits registry entry are
+required. Normal builds do not offer habit controls, even if a server
+advertises habits. Missing/false capability retains legacy navigation and
+does not request habits; a contradictory settings response fails closed.
+
+Hiding tasks clears the task/series projection and pending UI requests.
+Hiding habits unmounts and cancels its pending UI requests. Stored facts,
+history, schedules and permission scopes are not changed. Habits never
+contribute calendar dots. Synthetic mock tests cover both build modes.
+Independent real DEV integration acceptance requires the corresponding
+trusted server capability and is not included in this frontend-only
+slice. This branch neither activates a standalone settings/habits feature
+nor changes production, OAuth, or external MCP.
+
+Concurrent client CSRF token requests are coordinated within the current
+authenticated session and invalidated on a session change. Individual
+request cancellation does not invalidate another active request. No token
+is persisted or sent between tabs; existing server cookie, Origin and
+CSRF validation remain unchanged. The pure client tests cover coalescing
+and stale-session cancellation.

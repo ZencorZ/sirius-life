@@ -1,0 +1,188 @@
+.hb {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.hb header,
+.hbActions,
+.hb h2,
+.hbFire {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.hb h2 {
+  margin: 0 auto 0 0;
+}
+.hb h2 svg {
+  color: #10695e;
+}
+.hb .hbCard,
+.hb form {
+  margin: 14px 0;
+  padding: 16px;
+  border: 1px solid #d7e6e2;
+  border-radius: 16px;
+  background: linear-gradient(115deg, #f6fbf9, #fff);
+}
+.hb form {
+  max-width: 640px;
+}
+.hb form > fieldset {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.hb form > fieldset > label {
+  display: grid;
+}
+.hb input {
+  max-width: 100%;
+  min-height: 42px;
+}
+.hb button:focus-visible,
+.hb input:focus-visible {
+  outline: 3px solid #295fa4;
+  outline-offset: 2px;
+}
+.hbHead {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.hbHead > div {
+  flex: 1;
+  min-width: 120px;
+}
+.hbHead b {
+  font-size: 17px;
+}
+.hb small {
+  margin-top: 6px;
+  line-height: 1.45;
+}
+.hbFire {
+  color: #84430d;
+  background: #fff0dd;
+  padding: 6px 10px;
+  border-radius: 24px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.hbCheck {
+  border: 2px solid #468578;
+  border-radius: 14px;
+  width: 44px;
+  justify-content: center;
+}
+.hbCheck[aria-checked="true"] {
+  background: #10695e;
+  color: white;
+}
+.hbWeek {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  margin: 14px 0 8px;
+}
+.hbWeek button {
+  display: grid;
+  gap: 2px;
+  justify-content: center;
+  padding: 6px 0;
+  background: #eaf3f1;
+  color: #17483d;
+  font-weight: 600;
+}
+.hbWeek span {
+  font-size: 13px;
+  font-weight: 500;
+}
+.hbWeek .done {
+  background: #10695e;
+  color: white;
+}
+.hbWeek .missed {
+  background: #fbeae4;
+  color: #913a24;
+}
+.hbWeek .off,
+.hbWeek .skipped {
+  background: #f0f2f4;
+  color: #4e6168;
+}
+.hbWeek button[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px #10695e;
+}
+.hbWeek button:hover {
+  outline: 2px solid #51756f;
+}
+.hb [role="alert"] {
+  color: #912f20;
+}
+.hbActions {
+  margin-top: 10px;
+}
+.hbActions input {
+  min-width: 0;
+}
+.hb button:disabled {
+  opacity: 0.68;
+  cursor: default;
+}
+@container (max-width:440px) {
+  .hb .hbCard,
+  .hb form {
+    padding: 10px;
+  }
+  .hbWeek {
+    gap: 4px;
+  }
+  .hbHead {
+    gap: 8px;
+  }
+  .hbFire {
+    font-size: 13px;
+    padding: 5px;
+  }
+  .hb header {
+    justify-content: flex-start;
+  }
+  .hb h2 {
+    width: 100%;
+  }
+  .hbActions {
+    gap: 3px;
+  }
+  .hbActions button {
+    padding-inline: 7px;
+  }
+}
+.hbOther {
+  margin: 14px 0;
+  color: #304e54;
+}
+.hbOther summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #10695e;
+  padding: 12px 0;
+}
+.hbOther div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px solid #d7e6e2;
+}
+.hbOther summary:focus-visible {
+  outline: 3px solid #295fa4;
+}

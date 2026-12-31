@@ -31,7 +31,11 @@ export function InboxView({
   page,
   go,
   changed,
+  allowTask = true,
+  allowJournal = true,
 }: {
+  allowTask?: boolean;
+  allowJournal?: boolean;
   target?: { id: string };
   sid: string;
   page: number;
@@ -48,14 +52,31 @@ export function InboxView({
   const seq = useRef(0),
     pending = useRef<{ signature: string; key: string } | undefined>(undefined);
   const here = page === 5;
+  const allowed = useRef({ task: allowTask, journal: allowJournal });
+  allowed.current = { task: allowTask, journal: allowJournal };
+  const canRoute = (action: unknown) =>
+    (action !== "route_task" && action !== "route_journal") ||
+    (action === "route_task" && allowed.current.task) ||
+    (action === "route_journal" && allowed.current.journal);
+  useEffect(() => {
+    if (draft && !canRoute(draft.action)) {
+      edit(undefined);
+      pending.current = undefined;
+      say("");
+      fail("Раздел скрыт. Запись осталась во входящих.");
+    }
+  }, [allowTask, allowJournal, draft]);
   async function request(path: string, body?: object) {
+    const token = body ? await csrf() : undefined;
+    if (body && !canRoute((body as { action?: unknown }).action))
+      throw Error("Раздел скрыт. Запись осталась во входящих.");
     const r = await fetch(path, {
       method: body ? "POST" : "GET",
       headers: {
         "x-session-id": sid,
         ...(body && {
           "content-type": "application/json",
-          "x-csrf-token": await csrf(),
+          "x-csrf-token": token!,
         }),
       },
       body: body && JSON.stringify(body),
@@ -127,6 +148,10 @@ export function InboxView({
   const latest = draft && items?.find((i) => i.id === draft.original.id);
   const stale = draft && latest?.version !== draft.original.version;
   function start(original: InboxItem, action: Draft["action"]) {
+    if (!canRoute(action)) {
+      fail("Раздел скрыт.");
+      return;
+    }
     fail("");
     say("");
     edit({
@@ -144,6 +169,10 @@ export function InboxView({
   }
   async function submit(body: object) {
     if (busy) return;
+    if (!canRoute((body as { action?: unknown }).action)) {
+      fail("Раздел скрыт. Запись осталась во входящих.");
+      return;
+    }
     const signature = JSON.stringify(body);
     if (pending.current?.signature !== signature)
       pending.current = { signature, key: crypto.randomUUID() };
@@ -193,7 +222,7 @@ export function InboxView({
     }
   }
   function save() {
-    if (!draft || !latest) return;
+    if (!draft || !latest || !canRoute(draft.action)) return;
     const { action, title, text, day, time, calendar } = draft;
     const base = { action, id: latest.id, version: latest.version };
     if (action === "edit") return submit({ ...base, text });
@@ -293,7 +322,7 @@ export function InboxView({
               )}
             </button>
           </header>
-          {draft && (
+          {draft && canRoute(draft.action) && (
             <section>
               <form
                 onSubmit={(e) => {
@@ -459,18 +488,22 @@ export function InboxView({
               <div className="ibChoices">
                 {!archived && (
                   <>
-                    <button
-                      disabled={busy || !!draft}
-                      onClick={() => start(i, "route_task")}
-                    >
-                      <CalendarCheck />В задачу
-                    </button>
-                    <button
-                      disabled={busy || !!draft}
-                      onClick={() => start(i, "route_journal")}
-                    >
-                      <BookOpen />В дневник
-                    </button>
+                    {allowTask && (
+                      <button
+                        disabled={busy || !!draft}
+                        onClick={() => start(i, "route_task")}
+                      >
+                        <CalendarCheck />В задачу
+                      </button>
+                    )}
+                    {allowJournal && (
+                      <button
+                        disabled={busy || !!draft}
+                        onClick={() => start(i, "route_journal")}
+                      >
+                        <BookOpen />В дневник
+                      </button>
+                    )}
                     <button
                       disabled={busy || !!draft}
                       onClick={() => start(i, "edit")}
