@@ -21,7 +21,7 @@ for (const mode of ["embedded", "postgres"]) {
       const codes = await invites(open(), ["bravo", "alpha"]);
       let db = open();
       await db.exec(
-        "DROP TABLE habit_day_states,habit_revisions,habits,task_occurrence_states,task_series_revisions,task_series,inbox_items; ALTER TABLE tasks DROP COLUMN details; DELETE FROM schema_migrations WHERE name>='005.sql'",
+        "DROP TABLE account_preferences,habit_day_states,habit_revisions,habits,task_occurrence_states,task_series_revisions,task_series,inbox_items; ALTER TABLE tasks DROP COLUMN details; DELETE FROM schema_migrations WHERE name>='005.sql'",
       );
       const owner = key();
       await db.query(
@@ -53,6 +53,10 @@ for (const mode of ["embedded", "postgres"]) {
       await migrate(db);
       assert.deepEqual(await snapshot(), before);
       await migrate(db, true);
+      assert.equal(
+        Number((await db.query<{ n: string | number }>("SELECT count(*) AS n FROM account_preferences")).rows[0].n),
+        0,
+      );
       assert.equal(
         (await db.query("SELECT title FROM tasks WHERE details IS NULL"))
           .rows[0].title,
