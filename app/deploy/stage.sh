@@ -15,7 +15,7 @@ owner() {
 }
 case "${1:-}" in
   config) dc --profile jobs config -q ;;
-  build) dc build --pull web ;;
+  build) exec sh guard.sh build ;;
   db) dc up -d --wait db ;;
   migrate)
     dc run --rm migrate
@@ -44,6 +44,21 @@ case "${1:-}" in
     owner pg_restore --exit-on-error --single-transaction --no-owner --no-acl -d "$db" < "$file"
     dc run --rm -e LIFE_PG_DATABASE="$db" migrate check-schema
     owner psql -X -v ON_ERROR_STOP=1 -d "$db" -c 'SELECT count(*) FROM tasks; SELECT count(*) FROM journal_entries; SELECT count(*) FROM inbox_items;' ;;
-  stop) dc stop proxy web ;;
-  *) echo 'config | build | db | migrate | check | web | smoke | invite | reset-verified | revoke-invite | backup FILE | restore FILE NEW_DB | stop' >&2; exit 2 ;;
+  verify)
+    . ./verify.inc
+    sh stage.sh db
+    sh stage.sh migrate
+    sh stage.sh web
+    sh stage.sh smoke
+    verify ;;
+  stop)
+    # Include one-off jobs even while compose run is still attached.
+    failed=0
+    for service in browser delivery check migrate proxy web db; do
+      ids=$(docker ps -q --filter label=com.docker.compose.project=sirius-life-staging --filter "label=com.docker.compose.service=$service")
+      for id in $ids; do docker stop -t 30 "$id" || failed=1; done
+    done
+    remaining=$(docker ps -q --filter label=com.docker.compose.project=sirius-life-staging)
+    [ -z "$remaining" ] && [ "$failed" = 0 ] || exit 1 ;;
+  *) echo 'config | build | verify | db | migrate | check | web | smoke | invite | reset-verified | revoke-invite | backup FILE | restore FILE NEW_DB | stop' >&2; exit 2 ;;
 esac

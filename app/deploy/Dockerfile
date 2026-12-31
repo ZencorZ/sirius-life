@@ -9,6 +9,12 @@ FROM base AS deps
 COPY --from=build /life/dist/ ./
 RUN npm ci --omit=dev --workspace @life/api --no-audit --no-fund
 
+FROM build AS browser
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/chromium
+RUN ./node_modules/.bin/playwright install --with-deps --only-shell chromium && chmod -R a+rX /opt/chromium
+USER node
+ENTRYPOINT ["node","deploy/browser.mjs"]
+
 FROM base AS staging
 COPY --from=deps /life/ ./
 COPY deploy/proxy.mjs deploy/probe.mjs ./

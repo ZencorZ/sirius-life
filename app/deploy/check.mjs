@@ -6,6 +6,7 @@ const model = JSON.parse(readFileSync(0, "utf8"));
 const { services } = model;
 assert.equal(model.name, "sirius-life-staging");
 assert.deepEqual(Object.keys(services).sort(), [
+  "browser",
   "check",
   "db",
   "delivery",
@@ -17,6 +18,7 @@ assert.equal(model.networks.private.internal, true);
 assert.deepEqual(Object.keys(model.networks), ["private"]);
 assert.deepEqual(Object.keys(model.volumes), ["pgdata"]);
 for (const [name, service] of Object.entries(services)) {
+  assert.equal(service.build, undefined, name);
   assert.equal(service.ports?.length ?? 0, 0, name);
   assert.ok(!service.privileged && !service.cap_add && !service.devices, name);
   assert.ok(service.read_only && service.cap_drop.includes("ALL"), name);
@@ -30,11 +32,13 @@ for (const [name, service] of Object.entries(services)) {
     name,
   );
   assert.deepEqual(service.profiles, [
-    ["check", "delivery", "migrate"].includes(name) ? "jobs" : "staging",
+    ["browser", "check", "delivery", "migrate"].includes(name)
+      ? "jobs"
+      : "staging",
   ]);
   const secrets = service.secrets.map((s) => s.source).sort();
   if (name === "db") {
-    assert.deepEqual(secrets, ["admin", "app", "migrator"]);
+    assert.deepEqual(secrets, ["admin", "app", "issuer", "migrator"]);
     assert.equal(service.user, "999:999");
     assert.deepEqual(Object.keys(service.networks), ["private"]);
     assert.ok(service.command.includes("listen_addresses=127.0.0.1"));
@@ -64,6 +68,14 @@ for (const [name, service] of Object.entries(services)) {
   assert.equal(service.network_mode, "service:db");
   assert.equal(service.depends_on.db.condition, "service_healthy");
   assert.equal(service.user, "1000:1000");
+  if (name === "browser") {
+    assert.deepEqual(secrets, ["certificate"]);
+    assert.deepEqual(service.environment, { HOME: "/tmp", NODE_ENV: "test" });
+    assert.equal(+service.cpus, 0.5);
+    assert.equal(+service.mem_limit, 536870912);
+    assert.deepEqual(service.entrypoint, ["node", "deploy/browser.mjs"]);
+    continue;
+  }
   if (name === "proxy") {
     assert.deepEqual(secrets, ["certificate", "proof", "tls_key"]);
     assert.deepEqual(service.entrypoint, ["node", "proxy.mjs"]);
@@ -71,7 +83,8 @@ for (const [name, service] of Object.entries(services)) {
     continue;
   }
   const secure = ["delivery", "web"].includes(name);
-  const role = ["delivery", "migrate"].includes(name) ? "migrator" : "app";
+  const role =
+    name === "delivery" ? "issuer" : name === "migrate" ? "migrator" : "app";
   assert.deepEqual(secrets, secure ? [role, "proof"] : [role]);
   const env = service.environment;
   assert.equal(env.LIFE_PG_USER, "life_" + role);
