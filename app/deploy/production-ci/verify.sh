@@ -165,6 +165,7 @@ run_regression api-tenant 1 api/test.ts '^tenant, receipts, optimistic locking a
 run_regression api-auth 1 api/test.ts '^Invites, scoped sessions, CSRF, isolation, revocation, reset and throttling$'
 run_regression runtime-config 1 api/runtime.test.ts '^server settings reject production, external hosts, implicit modes and missing credentials$'
 run_regression runtime-live 1 api/runtime.test.ts '^liveness survives schema drift, readiness fails closed without repairing or leaking$'
+run_regression runtime-static 1 api/runtime.test.ts '^secure static HTML and assets preserve the server no-store policy$'
 run_regression prod-config 1 api/production.test.ts '^production admission is explicit, exact and topology/role restricted$'
 run_regression prod-guards 1 api/production.test.ts '^production is closed with missing admission, writable files or a forged config$'
 run_regression security-loopback 1 api/security.test.ts '^Secure staging PGlite proxy, scoped sessions, invite race, restart and lockout$'
@@ -172,7 +173,7 @@ run_regression security-private 1 api/security.test.ts '^Secure staging PGlite p
 run_regression journal 1 api/journal.test.ts
 run_regression inbox 1 api/inbox.test.ts
 run_regression edge 4 deploy/production-edge.test.mjs
-echo 'All 15 mapped local regression cases PASS'
+echo 'All 16 mapped local regression cases PASS'
 
 # Ephemeral, separate synthetic credential material. No values emitted.
 for role in admin migrator app issuer; do
@@ -289,9 +290,20 @@ docker run --name "$browser" --network "$client_net" --ip 172.29.43.10 --read-on
  --mount "type=bind,src=$LIFE_PROD_SECRET_DIR/certificate,dst=/run/life-caddy/certificate,readonly" \
  --entrypoint node -i "sirius-life-browser:$LIFE_REVISION" deploy/production-browser-ci.mjs < "$input" > "$status" 2>&1 &
 runner=$!
+browser_diagnostics() {
+  # Only bounded status/byte counts, presence/exact-policy flags, known TLS codes,
+  # and fixed stage labels; never raw headers, body, tokens or exception messages.
+  grep -E '^QA probe [a-z0-9-]+ status=[0-9]{1,3} bytes=[0-9]+ hsts=[01] cache=(no-store|public-max-age-0|missing|other) csp=[01] cookie=[01] proof=[01] cors=[01]$|^QA tls error [a-z0-9-]+ code=[A-Z0-9_]+$|^QA failed at [a-zA-Z0-9 _-]+$|^PROD_TLS_PROBES_PASS$' "$status" >&2 || :
+}
+browser_failure() {
+  browser_diagnostics
+  for container in "$caddy" "$browser"; do
+    docker inspect -f 'QA container {{.Name}} state={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$container" >&2 || :
+  done
+}
 limit=$((SECONDS+150))
 until grep -qx PROD_RESTART_READY "$status"; do
-  capacity 900 8 3 && kill -0 "$runner" && (( SECONDS < limit )) || { echo 'Production browser gate failed before restart'; grep -E '^QA failed at [a-zA-Z0-9 _-]+$' "$status" >&2 || :; exit 1; }
+  capacity 900 8 3 && kill -0 "$runner" 2>/dev/null && (( SECONDS < limit )) || { echo 'Production browser gate failed before restart'; browser_failure; exit 1; }
   sleep 1
 done
 id=$(dc ps -q web)
@@ -303,9 +315,11 @@ dc start web
 limit=$((SECONDS+90))
 while kill -0 "$runner" 2>/dev/null; do capacity 900 8 3 && (( SECONDS < limit )) || exit 1; sleep 1; done
 if ! wait "$runner"; then
-  grep -E '^QA failed at [a-zA-Z0-9 _-]+$' "$status" >&2 || :
+  browser_failure
   exit 1
 fi
+browser_diagnostics
+grep -qx PROD_TLS_PROBES_PASS "$status"
 grep -qx PRODUCTION_BROWSER_PASS "$status"
 docker logs "$caddy" > "$LIFE_PROD_SECRET_DIR/caddy.log" 2>&1
 docker logs "$(dc ps -q web)" > "$LIFE_PROD_SECRET_DIR/web.log" 2>&1

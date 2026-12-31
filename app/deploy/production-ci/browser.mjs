@@ -6,55 +6,96 @@ import { request } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 const origin="https://life.example.test";
-const ca=readFileSync("/run/life-caddy/certificate");
-const certificate=new X509Certificate(ca);
-assert.equal(certificate.checkHost("life.example.test"),"life.example.test");
-assert(Date.parse(certificate.validFrom)<=Date.now() && Date.now()<Date.parse(certificate.validTo));
-const pin=createHash("sha256").update(certificate.publicKey.export({type:"spki",format:"der"})).digest("base64");
-const input=readFileSync(0,"utf8").trim().split("\n");
-assert(input.length===4 && /^qa_[a-f0-9]{16}_a$/.test(input[0]) && /^qa_[a-f0-9]{16}_b$/.test(input[2]) && /^[A-Za-z0-9_-]{43}$/.test(input[1]) && /^[A-Za-z0-9_-]{43}$/.test(input[3]));
-let step="tls start",browser;
+let ca,pin,input,browser,step="tls certificate";
+function safeError(name,error) {
+ const code=typeof error?.code==="string" && /^(?:ERR_(?:SSL|TLS)_[A-Z0-9_]{1,60}|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|DEPTH_ZERO_SELF_SIGNED_CERT|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|SELF_SIGNED_CERT_IN_CHAIN|PROBE_TIMEOUT|PROBE_TOO_LARGE|PROBE_ABORTED)$/.test(error.code)?error.code:"OTHER";
+ console.log("QA tls error "+name+" code="+code);
+}
+function reportProbe(name,r) {
+ const h=r?.headers??{};
+ const cc=h["cache-control"];
+ const cache=cc==="no-store"?"no-store":cc==="public, max-age=0"?"public-max-age-0":cc===undefined?"missing":"other";
+ const b=v=>v?1:0;
+ const status=Number.isInteger(r?.status)&&r.status>=100&&r.status<=599?r.status:0;
+ const bytes=Number.isInteger(r?.bytes)&&r.bytes>=0&&r.bytes<=65536?r.bytes:0;
+ console.log("QA probe "+name+" status="+status+" bytes="+bytes+" hsts="+b(h["strict-transport-security"]==="max-age=31536000")+" cache="+cache+" csp="+b(h["content-security-policy"]==="frame-ancestors 'none'")+" cookie="+b(h["set-cookie"]!==undefined)+" proof="+b(h["x-life-proxy"]!==undefined)+" cors="+b(h["access-control-allow-origin"]!==undefined));
+ return r;
+}
 function probe(path="/",options={},body) {
  return new Promise((resolve,reject)=>{
   const req=request(origin+path,{ca,timeout:5000,...options},res=>{
    let bytes=0;
-   res.on("data",chunk=>{bytes+=chunk.length;if(bytes>65536)req.destroy(Error("Probe response exceeds bound"));});
+   res.on("data",chunk=>{bytes+=chunk.length;if(bytes>65536)req.destroy(Object.assign(Error("Probe response exceeds bound"),{code:"PROBE_TOO_LARGE"}));});
    res.once("end",()=>resolve({status:res.statusCode,headers:res.headers,bytes}));
+   res.once("error",reject);
+   res.once("aborted",()=>reject(Object.assign(Error("Probe aborted"),{code:"PROBE_ABORTED"})));
   });
-  req.once("error",reject);req.once("timeout",()=>req.destroy());req.end(body);
+  req.once("error",reject);req.once("timeout",()=>req.destroy(Object.assign(Error("Probe timeout"),{code:"PROBE_TIMEOUT"})));req.end(body);
  });
 }
+async function observed(name,path="/",options={},body) {
+ try {return reportProbe(name,await probe(path,options,body));}
+ catch(error){safeError(name,error);throw error;}
+}
+function assertLifeRoot(r) {
+ assert.equal(r?.status,200);
+ assert(r.bytes>0);
+ assert.equal(r.headers["strict-transport-security"],"max-age=31536000");
+ assert.equal(r.headers["cache-control"],"no-store");
+ assert.equal(r.headers["content-security-policy"],"frame-ancestors 'none'");
+ assert(!r.headers["x-life-proxy"] && !r.headers["access-control-allow-origin"]);
+}
 try {
- let root;
+ ca=readFileSync("/run/life-caddy/certificate");
+ const certificate=new X509Certificate(ca);
+ assert.equal(certificate.checkHost("life.example.test"),"life.example.test");
+ assert(Date.parse(certificate.validFrom)<=Date.now() && Date.now()<Date.parse(certificate.validTo));
+ pin=createHash("sha256").update(certificate.publicKey.export({type:"spki",format:"der"})).digest("base64");
+ step="synthetic input";
+ input=readFileSync(0,"utf8").trim().split("\n");
+ assert(input.length===4 && /^qa_[a-f0-9]{16}_a$/.test(input[0]) && /^qa_[a-f0-9]{16}_b$/.test(input[2]) && /^[A-Za-z0-9_-]{43}$/.test(input[1]) && /^[A-Za-z0-9_-]{43}$/.test(input[3]));
+ step="tls canonical root readiness";
+ let root,lastError;
  for(let i=0;i<30;i++) {
-  root=await probe().catch(()=>null);
+  try{root=await probe();lastError=undefined;}catch(error){root=null;lastError=error;}
   if(root?.status===200) break;
   await delay(500);
  }
+ if(lastError)safeError("canonical-root",lastError);
+ reportProbe("canonical-root",root);
  assert.equal(root?.status,200);
- assert.equal(root.headers["strict-transport-security"],"max-age=31536000");
- assert.equal(root.headers["cache-control"],"no-store");
- assert.equal(root.headers["content-security-policy"],"frame-ancestors 'none'");
- assert(!root.headers["x-life-proxy"] && !root.headers["access-control-allow-origin"]);
- for(const path of ["/health/live","/health/ready","/admin","/api/admin","/api/access","/mcp"])
-  assert.equal((await probe(path)).status,404);
+ step="tls root security headers";
+ assertLifeRoot(root);
+ step="tls internal routes";
+ for(const [name,path] of [["health-live","/health/live"],["health-ready","/health/ready"],["admin","/admin"],["api-admin","/api/admin"],["api-access","/api/access"],["mcp","/mcp"]])
+  assert.equal((await observed(name,path)).status,404);
  // Distinguish invalid TLS SNI from a valid TLS connection with an unmatched Host.
  // Caddy may give an unmatched host an empty HTTP 200 instead of a site-local 403.
  // In every case it must not provide the Life body, backend CSP, cookies or proof.
- await assert.rejects(probe("/",{servername:"wrong.example.test"}));
- for(const path of ["/","/api/auth/me"]) {
-  const wrong=await probe(path,{servername:"life.example.test",headers:{host:"wrong.example.test"}});
+ step="tls wrong SNI";
+ await assert.rejects(observed("wrong-sni","/",{servername:"wrong.example.test"}));
+ // Control request after the rejected handshake ensures the verified TLS site is still reachable.
+ assertLifeRoot(await observed("canonical-after-sni"));
+ step="tls wrong Host";
+ for(const [name,path] of [["wrong-host-root","/"],["wrong-host-auth","/api/auth/me"]]) {
+  const wrong=await observed(name,path,{servername:"life.example.test",headers:{host:"wrong.example.test"}});
   assert([403,421].includes(wrong.status)||(wrong.status===200 && wrong.bytes===0));
   assert(!wrong.headers["set-cookie"] && !wrong.headers["content-security-policy"] && !wrong.headers["x-life-proxy"] && !wrong.headers["access-control-allow-origin"]);
  }
- assert.equal((await probe("/",{headers:{origin:"https://wrong.example.test"}})).status,403);
- for(const headers of [{},{origin:"https://wrong.example.test"}])
-  assert.equal((await probe("/api/auth/login",{method:"POST",headers:{"content-type":"application/json",...headers}},"{}")).status,403);
- assert.equal((await probe("/",{headers:{cookie:"__Host-life=a; __Host-life=b"}})).status,403);
+ step="tls origin negatives";
+ assert.equal((await observed("wrong-origin-get","/",{headers:{origin:"https://wrong.example.test"}})).status,403);
+ for(const [name,headers] of [["missing-origin-post",{}],["wrong-origin-post",{origin:"https://wrong.example.test"}]])
+  assert.equal((await observed(name,"/api/auth/login",{method:"POST",headers:{"content-type":"application/json",...headers}},"{}")).status,403);
+ step="tls duplicate cookie";
+ assert.equal((await observed("duplicate-cookie","/",{headers:{cookie:"__Host-life=a; __Host-life=b"}})).status,403);
+ step="tls excessive body";
  const excessive="x".repeat(33000);
- assert([403,413].includes((await probe("/api/auth/login",{method:"POST",headers:{origin,"content-type":"application/json","content-length":Buffer.byteLength(excessive)}},excessive)).status));
- const spoof=await probe("/",{headers:{"x-forwarded-host":"wrong.example.test","x-forwarded-for":"192.0.2.123","x-forwarded-proto":"http","x-life-proxy":"fake","forwarded":"for=192.0.2.123","x-real-ip":"192.0.2.123"}});
- assert.equal(spoof.status,200);assert(!spoof.headers["x-life-proxy"]);
+ assert([403,413].includes((await observed("excessive-body","/api/auth/login",{method:"POST",headers:{origin,"content-type":"application/json","content-length":Buffer.byteLength(excessive)}},excessive)).status));
+ step="tls spoofed forwarding";
+ const spoof=await observed("spoofed-forwarding","/",{headers:{"x-forwarded-host":"wrong.example.test","x-forwarded-for":"192.0.2.123","x-forwarded-proto":"http","x-life-proxy":"fake","forwarded":"for=192.0.2.123","x-real-ip":"192.0.2.123"}});
+ assertLifeRoot(spoof);
+ console.log("PROD_TLS_PROBES_PASS");
+
  step="browser launch";
  browser=await chromium.launch({args:["--ignore-certificate-errors-spki-list="+pin]});
  async function make(i) {
