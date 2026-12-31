@@ -331,10 +331,26 @@ restart_direct_down='^PROD_RESTART_DIRECT_DOWN status=(502|503|504) transport=no
 browser_diagnostics() {
   # Only bounded status/byte counts, presence/exact-policy flags, known TLS codes,
   # and fixed stage labels; never raw headers, body, tokens or exception messages.
-  grep -E '^QA probe [a-z0-9-]+ status=[0-9]{1,3} bytes=[0-9]+ hsts=[01] cache=(no-store|public-max-age-0|missing|other) csp=[01] cookie=[01] proof=[01] cors=[01]$|^QA tls error [a-z0-9-]+ code=[A-Z0-9_]+$|^QA failed at [a-zA-Z0-9 _-]+$|^PROD_TLS_PROBES_PASS$|^PROD_RESTART_READY$|^PROD_RESTART_DIRECT_BASELINE_PASS$|^PROD_RESTART_UP status=200$|^QA restart gateway policy client=(browser|direct) empty=[01] cache=[01] safe=[01]$|^QA restart read phase=(down|up) status=[0-9]{1,3} transport=(none|connection-reset|connection-closed|empty-response|http2-protocol|client-timeout|client-abort|unknown-network|other|inconsistent) elapsed_ms=[0-9]{1,5}$|^QA restart direct phase=(baseline|down) status=[0-9]{1,3} transport=(none|connection-reset|connection-aborted|client-timeout|invalid-response|unknown-network) elapsed_ms=[0-9]{1,5}$|'"$restart_down|$restart_direct_down" "$status" >&2 || :
+  grep -E '^QA probe [a-z0-9-]+ status=[0-9]{1,3} bytes=[0-9]+ hsts=[01] cache=(no-store|public-max-age-0|missing|other) csp=[01] cookie=[01] proof=[01] cors=[01]$|^QA tls error [a-z0-9-]+ code=[A-Z0-9_]+$|^QA failed at [a-zA-Z0-9 _-]+$|^QA register i=[01] posts=[0-9] responses=[0-9] status=[0-9]{1,3} csrf=[0-9]{1,3} me=[0-9]{1,3} failures=[0-9] transport=(none|reset|closed|empty|http2|timeout|aborted|failed|other) cookie=[01] session=[01] alert=(none|rate|rejected|network|session|other|unavailable)$|^PROD_TLS_PROBES_PASS$|^PROD_RESTART_READY$|^PROD_RESTART_DIRECT_BASELINE_PASS$|^PROD_RESTART_UP status=200$|^QA restart gateway policy client=(browser|direct) empty=[01] cache=[01] safe=[01]$|^QA restart read phase=(down|up) status=[0-9]{1,3} transport=(none|connection-reset|connection-closed|empty-response|http2-protocol|client-timeout|client-abort|unknown-network|other|inconsistent) elapsed_ms=[0-9]{1,5}$|^QA restart direct phase=(baseline|down) status=[0-9]{1,3} transport=(none|connection-reset|connection-aborted|client-timeout|invalid-response|unknown-network) elapsed_ms=[0-9]{1,5}$|'"$restart_down|$restart_direct_down" "$status" >&2 || :
+}
+registration_db_diagnostic() {
+  # This is the disposable synthetic database only. Never print account names,
+  # tokens, rows, raw SQL errors or credentials; the failed gate stays failed.
+  [[ "$run" =~ ^[a-f0-9]{16}$ ]] || return 0
+  local suffix result login sql
+  for suffix in a b; do
+    login="qa_${run}_$suffix"
+    sql="SELECT CASE WHEN EXISTS(SELECT 1 FROM users WHERE login='$login') THEN 1 ELSE 0 END, CASE WHEN EXISTS(SELECT 1 FROM auth_tokens WHERE invite_login='$login' AND purpose='invite' AND consumed_at IS NOT NULL) THEN 1 ELSE 0 END, CASE WHEN EXISTS(SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE u.login='$login' AND s.secure_web) THEN 1 ELSE 0 END"
+    if result=$(timeout -k 2 6 docker compose -p sirius-life-production -f deploy/production.compose.yaml --profile production --profile jobs exec -T db sh -ec 'export PGPASSWORD="$(cat /run/secrets/migrator)"; export PGOPTIONS="-c default_transaction_read_only=on"; exec psql -h 127.0.0.1 -U life_prod_migrator -d life_prod -XAtq -v ON_ERROR_STOP=1 -c "$1"' sh "$sql" 2>/dev/null) && [[ "$result" =~ ^([01])\|([01])\|([01])$ ]]; then
+      printf 'QA registration DB slot=%s account=%s consumed=%s session=%s\n' "$suffix" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" >&2
+    else
+      printf 'QA registration DB slot=%s unavailable\n' "$suffix" >&2
+    fi
+  done
 }
 browser_failure() {
   browser_diagnostics
+  registration_db_diagnostic
   for container in "$caddy" "$browser"; do
     docker inspect -f 'QA container {{.Name}} state={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$container" >&2 || :
   done

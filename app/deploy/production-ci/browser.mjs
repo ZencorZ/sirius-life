@@ -45,6 +45,74 @@ function assertLifeRoot(r) {
  assert.equal(r.headers["content-security-policy"],"frame-ancestors 'none'");
  assert(!r.headers["x-life-proxy"] && !r.headers["access-control-allow-origin"]);
 }
+// One UI-driven registration submission, with bounded fixed-shape evidence only.
+// Never retry a POST: the database may have committed even if the reply was lost.
+async function registerOnce(page,i,login) {
+ const deadline=performance.now()+20000;
+ const remaining=()=>Math.max(1,Math.floor(deadline-performance.now()));
+ const account=page.getByText(login+" · Сеансы");
+ const evidence={posts:0,responses:0,status:0,csrf:0,me:0,failures:0,transport:"none",cookie:0,session:0};
+ const boundedCount=n=>Math.min(9,n);
+ const responseStatus=r=>Number.isInteger(r.status())&&r.status()>=100&&r.status()<=599?r.status():0;
+ function routeKind(req) {
+  const url=req.url(),method=req.method();
+  if(method==="POST"&&url===origin+"/api/auth/register")return "register";
+  if(method==="GET"&&url===origin+"/api/auth/csrf")return "csrf";
+  if(method==="GET"&&url===origin+"/api/auth/me")return "me";
+ }
+ const failureKinds=new Map([["net::ERR_CONNECTION_RESET","reset"],["net::ERR_CONNECTION_CLOSED","closed"],["net::ERR_EMPTY_RESPONSE","empty"],["net::ERR_HTTP2_PROTOCOL_ERROR","http2"],["net::ERR_TIMED_OUT","timeout"],["net::ERR_ABORTED","aborted"],["net::ERR_FAILED","failed"]]);
+ const onRequest=req=>{if(routeKind(req)==="register")evidence.posts=boundedCount(evidence.posts+1);};
+ const onResponse=res=>{
+  const kind=routeKind(res.request());
+  if(kind==="register"){evidence.responses=boundedCount(evidence.responses+1);evidence.status=responseStatus(res);}
+  else if(kind==="csrf"||kind==="me")evidence[kind]=responseStatus(res);
+ };
+ const onFailed=req=>{
+  if(routeKind(req)){
+   evidence.failures=boundedCount(evidence.failures+1);
+   evidence.transport=failureKinds.get(req.failure()?.errorText)??"other";
+  }
+ };
+ page.on("request",onRequest);page.on("response",onResponse);page.on("requestfailed",onFailed);
+ try {
+  step="register "+i+" single submit";
+  const [response]=await Promise.all([
+   page.waitForResponse(r=>routeKind(r.request())==="register",{timeout:remaining()}),
+   page.getByRole("button",{name:"Создать аккаунт",exact:true}).click({timeout:remaining()}),
+  ]);
+  step="register "+i+" response";
+  assert.equal(response.status(),204);
+  assert.equal(evidence.posts,1);assert.equal(evidence.responses,1);
+  step="register "+i+" account session";
+  await account.waitFor({timeout:remaining()});
+  const cookie=(await page.context().cookies()).find(c=>c.name==="__Host-life");
+  assert(cookie?.secure && cookie.httpOnly && cookie.sameSite==="Strict" && cookie.path==="/" && cookie.domain==="life.example.test");
+  evidence.session=1;
+  assert.equal(evidence.posts,1);assert.equal(evidence.responses,1);
+ } finally {
+  page.off("request",onRequest);page.off("response",onResponse);page.off("requestfailed",onFailed);
+  let alert="unavailable";
+  try {
+   const diagnostic=await Promise.race([ (async()=>{
+    const cookie=(await page.context().cookies()).find(c=>c.name==="__Host-life");
+    const alert=await page.evaluate(()=>{
+    const node=document.querySelector('[role="alert"]');
+    if(!node)return "none";
+    switch(node.textContent){
+     case "Слишком много попыток. Повторите позже.":return "rate";
+     case "Не удалось выполнить действие. Проверьте данные и повторите.":return "rejected";
+     case "Нет связи с сервером. Повторите попытку.":return "network";
+     case "Не удалось проверить сеанс. Обновите страницу.":return "session";
+     default:return "other";
+    }
+    });
+    return {cookie:cookie?1:0,alert};
+   })(),delay(1000).then(()=>null)]);
+   if(diagnostic){evidence.cookie=diagnostic.cookie;alert=diagnostic.alert;}
+  } catch { /* fixed unavailable diagnostic only */ }
+  console.log("QA register i="+i+" posts="+evidence.posts+" responses="+evidence.responses+" status="+evidence.status+" csrf="+evidence.csrf+" me="+evidence.me+" failures="+evidence.failures+" transport="+evidence.transport+" cookie="+evidence.cookie+" session="+evidence.session+" alert="+alert);
+ }
+}
 try {
  ca=readFileSync("/run/life-caddy/certificate");
  const certificate=new X509Certificate(ca);
@@ -129,14 +197,16 @@ try {
    assert.equal((await call("/api/auth/register",{login:"wrong_qa",password,token})).status,400);
    assert.equal((await call("/api/auth/register",{login,password,token},{csrf:false})).status,403);
   }
-  step="register "+i;
+  step="register "+i+" read-only preflight";
+  assert.equal((await call("/api/auth/me")).status,401);
+  step="register "+i+" form";
   await page.getByText("По приглашению").click();
   await page.getByLabel("Код приглашения").fill(token);
   const click=name=>page.getByRole("button",{name,exact:true}).click();
   await page.getByLabel("Логин").fill(login);
   await page.getByLabel("Пароль",{exact:true}).fill(password);
-  await click("Создать аккаунт");
-  await page.getByText(login+" · Сеансы").waitFor();
+  assert.equal(await page.locator("form").evaluate(form=>form.checkValidity()),true);
+  await registerOnce(page,i,login);
   await click("Выйти");
   await page.getByLabel("Логин").fill(login);
   await page.getByLabel("Пароль",{exact:true}).fill(password);
