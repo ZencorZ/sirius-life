@@ -320,10 +320,11 @@ runner=$!
 # Only actual HTTP gateway errors or explicitly correlated browser transport
 # disconnects may establish outage; the page cannot use a generic timeout.
 restart_down='^PROD_RESTART_DOWN (status=(502|503|504) transport=none|status=0 transport=(connection-reset|connection-closed|empty-response|http2-protocol))$'
+restart_direct_down='^PROD_RESTART_DIRECT_DOWN (status=(502|503|504) transport=none|status=0 transport=(connection-reset|connection-aborted))$'
 browser_diagnostics() {
   # Only bounded status/byte counts, presence/exact-policy flags, known TLS codes,
   # and fixed stage labels; never raw headers, body, tokens or exception messages.
-  grep -E '^QA probe [a-z0-9-]+ status=[0-9]{1,3} bytes=[0-9]+ hsts=[01] cache=(no-store|public-max-age-0|missing|other) csp=[01] cookie=[01] proof=[01] cors=[01]$|^QA tls error [a-z0-9-]+ code=[A-Z0-9_]+$|^QA failed at [a-zA-Z0-9 _-]+$|^PROD_TLS_PROBES_PASS$|^PROD_RESTART_READY$|^PROD_RESTART_UP status=200$|^QA restart read phase=(down|up) status=[0-9]{1,3} transport=(none|connection-reset|connection-closed|empty-response|http2-protocol|client-timeout|client-abort|unknown-network|other|inconsistent) elapsed_ms=[0-9]{1,5}$|'"$restart_down" "$status" >&2 || :
+  grep -E '^QA probe [a-z0-9-]+ status=[0-9]{1,3} bytes=[0-9]+ hsts=[01] cache=(no-store|public-max-age-0|missing|other) csp=[01] cookie=[01] proof=[01] cors=[01]$|^QA tls error [a-z0-9-]+ code=[A-Z0-9_]+$|^QA failed at [a-zA-Z0-9 _-]+$|^PROD_TLS_PROBES_PASS$|^PROD_RESTART_READY$|^PROD_RESTART_DIRECT_BASELINE_PASS$|^PROD_RESTART_UP status=200$|^QA restart read phase=(down|up) status=[0-9]{1,3} transport=(none|connection-reset|connection-closed|empty-response|http2-protocol|client-timeout|client-abort|unknown-network|other|inconsistent) elapsed_ms=[0-9]{1,5}$|^QA restart direct phase=(baseline|down) status=[0-9]{1,3} transport=(none|connection-reset|connection-aborted|client-timeout|invalid-response|unknown-network) elapsed_ms=[0-9]{1,5}$|'"$restart_down|$restart_direct_down" "$status" >&2 || :
 }
 browser_failure() {
   browser_diagnostics
@@ -336,6 +337,7 @@ until grep -qx PROD_RESTART_READY "$status"; do
   capacity 900 8 3 && kill -0 "$runner" 2>/dev/null && (( SECONDS < limit )) || { echo 'Production browser gate failed before restart'; browser_failure; exit 1; }
   sleep 1
 done
+grep -qx PROD_RESTART_DIRECT_BASELINE_PASS "$status"
 id=$(dc ps -q web)
 edge_id=$(dc ps -q edge)
 [[ -n "$edge_id" ]]
@@ -351,6 +353,7 @@ until grep -Eq "$restart_down" "$status"; do
   capacity 900 8 3 && kill -0 "$runner" 2>/dev/null && (( SECONDS < limit )) || { echo 'Production browser did not observe gateway outage'; browser_failure; exit 1; }
   sleep 1
 done
+grep -Eq "$restart_direct_down" "$status"
 [[ "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$id")" = 'exited 0 false' ]]
 if grep -qx 'PROD_RESTART_UP status=200' "$status"; then echo 'Unexpected recovery before web start'; browser_failure; exit 1; fi
 sleep 2
@@ -370,6 +373,8 @@ if ! wait "$runner"; then
 fi
 browser_diagnostics
 grep -qx PROD_TLS_PROBES_PASS "$status"
+grep -qx PROD_RESTART_DIRECT_BASELINE_PASS "$status"
+grep -Eq "$restart_direct_down" "$status"
 grep -Eq "$restart_down" "$status"
 grep -qx 'PROD_RESTART_UP status=200' "$status"
 grep -qx PRODUCTION_BROWSER_PASS "$status"

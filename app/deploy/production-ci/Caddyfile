@@ -14,6 +14,11 @@ life.example.test {
   request_header -X-Forwarded-*
   header Strict-Transport-Security "max-age=31536000"
   reverse_proxy 172.29.42.2:8081 {
+   # Identical private upstream bound in the reviewed Life-only runbook site.
+   transport http {
+    dial_timeout 3s
+    response_header_timeout 18s
+   }
    header_up Host life.example.test
    header_up -X-Forwarded-Host
    header_up X-Forwarded-Proto https

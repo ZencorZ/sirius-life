@@ -234,15 +234,74 @@ try {
   assert(transport==="none"||[...disconnectCodes.values()].includes(transport));
   return {...r,transport};
  }
+ // An independent fresh CA-validated HTTP/1.1 TLS client reuses only this
+ // synthetic browser's verified credentials. It must see the same exact
+ // authenticated task snapshot before stop; no browser-specific timeout can
+ // substitute for a real bounded outage through the actual proxy.
+ let directProbeNumber=0;
+ function directRestartRead(phase,budget) {
+  const path="/api/tasks?ci_restart_direct="+(++directProbeNumber);
+  assert(typeof a.cookie.value==="string"&&/^[A-Za-z0-9_-]{43}$/.test(a.cookie.value));
+  assert(typeof a.sid==="string"&&a.sid.length>0);
+  const started=performance.now();
+  return new Promise(resolve=>{
+   let timer,finished=false,headersSeen=false;
+   function finish(r) {
+    if(finished)return;
+    finished=true;clearTimeout(timer);
+    const elapsed=Math.round(performance.now()-started);
+    console.log("QA restart direct phase="+phase+" status="+r.status+" transport="+r.transport+" elapsed_ms="+elapsed);
+    resolve(r);
+   }
+   const req=request(origin+path,{ca,servername:"life.example.test",rejectUnauthorized:true,agent:false,method:"GET",headers:{cookie:"__Host-life="+a.cookie.value,"x-session-id":a.sid,accept:"application/json","cache-control":"no-store"}},res=>{
+    headersSeen=true;
+    const chunks=[];let size=0;
+    const invalid=()=>finish({status:0,body:null,cache:false,transport:"invalid-response"});
+    res.on("data",chunk=>{size+=chunk.length;if(size>65536){invalid();req.destroy();}else chunks.push(chunk);});
+    res.once("error",invalid);res.once("aborted",invalid);
+    res.once("end",()=>{
+     const status=res.statusCode??0;
+     if(!Number.isInteger(status)||status<100||status>599){invalid();return;}
+     let body=null;
+     if(status===200){
+      try{assert(res.headers["content-type"]?.includes("application/json"));body=JSON.parse(Buffer.concat(chunks).toString("utf8"));}
+      catch{invalid();return;}
+     }
+     finish({status,body,cache:res.headers["cache-control"]==="no-store",transport:"none"});
+    });
+   });
+   req.once("error",error=>{
+    const transport=headersSeen?"invalid-response":error?.code==="ECONNRESET"?"connection-reset":error?.code==="ECONNABORTED"?"connection-aborted":"unknown-network";
+    finish({status:0,body:null,cache:false,transport});
+   });
+   timer=setTimeout(()=>{finish({status:0,body:null,cache:false,transport:"client-timeout"});req.destroy();},budget);
+   req.end();
+  });
+ }
+ let directDown=false;
+ async function compareOutage(budget) {
+  const [browserResult,directResult]=await Promise.allSettled([restartRead("down",budget),directRestartRead("down",budget)]);
+  // Wait for both observations while the host remains verified stopped. Never
+  // suppress an assertion or accept a direct or browser client timeout.
+  assert.equal(directResult.status,"fulfilled");
+  const direct=directResult.value;
+  assert((direct.transport==="none"&&unavailable.has(direct.status))||(direct.status===0&&["connection-reset","connection-aborted"].includes(direct.transport)));
+  console.log("PROD_RESTART_DIRECT_DOWN status="+direct.status+" transport="+direct.transport);
+  directDown=true;
+  assert.equal(browserResult.status,"fulfilled");
+  return browserResult.value;
+ }
  async function awaitRead(phase,deadline) {
   const until=performance.now()+deadline;
   while(performance.now()<until){
    const remaining=Math.floor(until-performance.now());
    if(remaining<=0)break;
-   const r=await restartRead(phase,Math.min(25000,remaining));
+   const budget=Math.min(25000,remaining);
+   const r=phase==="down"&&!directDown?await compareOutage(budget):await restartRead(phase,budget);
    if(performance.now()>=until)break;
    if((r.status===0&&[...disconnectCodes.values()].includes(r.transport))||(unavailable.has(r.status)&&r.transport==="none")){
     if(phase==="down"){
+     assert(directDown);
      console.log("PROD_RESTART_DOWN status="+r.status+" transport="+r.transport);
      return;
     }
@@ -274,6 +333,11 @@ try {
  step="restart waiting for verified stop";
  assert.equal(marker("stopped"),null);assert.equal(marker("started"),null);
  sameTasks(await a.call("/api/tasks"));
+ step="restart independent HTTPS baseline";
+ const directBaseline=await directRestartRead("baseline",6000);
+ assert.equal(directBaseline.transport,"none");assert.equal(directBaseline.cache,true);sameTasks(directBaseline);
+ console.log("PROD_RESTART_DIRECT_BASELINE_PASS");
+ step="restart waiting for verified stop";
  console.log("PROD_RESTART_READY");
  await awaitMarker("stopped","STOPPED",30000);
  assert.equal(marker("started"),null);

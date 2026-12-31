@@ -15,8 +15,8 @@ jobs:
     timeout-minutes: 30
     env:
       LIFE_REVISION: ${{ github.sha }}
-      REVIEWED_STAGE: beae3b1e1b706667d962eb14b2250c57ebc1a805
-      REVIEWED_STAGE_TREE: ae47d86305b7e2611138a1217792a2900d235fb5
+      REVIEWED_STAGE: b479bffa6859091f2fa0a4e58e18a0fad88ee727
+      REVIEWED_STAGE_TREE: addd969117b9b74e2a4b04f734a057fb648b3ed0
       CONTROL_IMAGE: node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
     steps:
       - name: Initialize dedicated runner paths
@@ -176,8 +176,8 @@ jobs:
     timeout-minutes: 45
     env:
       LIFE_REVISION: ${{ github.sha }}
-      REVIEWED_PRODUCTION: beae3b1e1b706667d962eb14b2250c57ebc1a805
-      REVIEWED_PRODUCTION_TREE: ae47d86305b7e2611138a1217792a2900d235fb5
+      REVIEWED_PRODUCTION: b479bffa6859091f2fa0a4e58e18a0fad88ee727
+      REVIEWED_PRODUCTION_TREE: addd969117b9b74e2a4b04f734a057fb648b3ed0
     steps:
       - name: Fetch exact reviewed production source and CI-only delta
         shell: bash
