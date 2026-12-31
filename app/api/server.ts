@@ -1,3 +1,4 @@
+import { preferenceRoutes } from "./account-preferences-routes";
 import { RecurringTaskService } from "./recurring-task-service";
 import { searchInput } from "@life/contracts";
 import { search } from "./search";
@@ -81,6 +82,7 @@ export async function server(path?: string | Database, proxy?: ProxyProfile, pro
   // Only authenticated dev/staging adapter. Production remains on its
   // separately reviewed candidate and has no recurring route or DB grants.
   if (process.env.NODE_ENV !== "production") {
+    preferenceRoutes(app, db);
     const recurring = new RecurringTaskService(db);
     app.post("/api/recurring-tasks", async (req, res) => {
       const me = await identity(db, req);

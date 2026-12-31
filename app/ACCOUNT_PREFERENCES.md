@@ -1,15 +1,13 @@
 # Настройки аккаунта · основание v0.3 (DEV, чистый контракт)
 
 Основание: утверждённые [макет](../README.md), [план](../docs/ROADMAP.md)
-и [архитектура](../docs/ARCHITECTURE.md). Это **частный кандидат**
-контракта, валидации, вычисления навигации и приватного persistence-сервиса
-с добавочной миграцией 010 поверх проверенной 009. Не новая страница,
-не зарегистрированный HTTP API, не рабочие настройки VPS и не разрешение
-на production. Pure контракт импортируется напрямую сервисом и тестами;
-общий barrel, зависимости, серверные маршруты, auth, UI и MCP не изменены.
-Новый search entry point проверен на синтетических данных отдельно; старые
-маршруты и интерфейс ещё не используют фильтр, поэтому не считать
-скрытие интегрированным в приложение.
+и [архитектура](../docs/ARCHITECTURE.md). Это **DEV-кандидат**, добавляющий
+к контракту и persistence-сервису 010 аутентифицированные DEV HTTP маршруты
+и отдельно проверяемую внутреннюю регистрацию SDK. Не новая страница,
+не рабочие настройки VPS и не разрешение на production. OAuth, внешнее
+MCP-подключение, production-контур и UI не изменены. Старые маршруты и
+интерфейс ещё не используют фильтр, поэтому не считать скрытие
+интегрированным во все представления приложения.
 
 ## Что настраиваем
 
@@ -134,15 +132,15 @@ owner, транзакции и replay проверяются persistence-сер�
 строка создаётся только при принятой первой команде (включая no-op receipt),
 read не делает запись.
 
-Предлагаемые маршруты `GET /api/account/preferences` и
-`POST /api/account/preferences`, без принимаемого owner из тела/URL.
+DEV маршруты `GET /api/account-preferences` и
+`POST /api/account-preferences`, без принимаемого owner из тела/URL.
 GET возвращает валидированные настройки и отдельно серверный список
 доступных модулей. POST использует существующие защищённую сессию,
 Origin/CSRF, sid, ограничения тела и no-store; только DEV до отдельной
-production-приёмки. Не изменять разрешения MCP и не регистрировать инструмент.
+production-приёмки. Внутренние scoped SDK инструменты проверяются в изоляции; внешний issuer и token grants не подключены к ним.
 
 Порядок транзакции (аналог существующих записей):
-1. Будущий HTTP адаптер проверяет сеанс и определяет owner только
+1. DEV HTTP адаптер проверяет сеанс и определяет owner только
    из серверного контекста; сервис проверяет активную учётную запись.
    Сериализовать операции настроек этого владельца отдельным owner advisory
    lock (включая read/search), затем для записи взять тот же owner+UUID
@@ -167,11 +165,11 @@ production-приёмки. Не изменять разрешения MCP и н�
    возвращает старый receipt даже после других правок; UI повторно читает
    текущие настройки/возможности, не заменяет более свежую версию старой.
    Доступность может измениться при смене релиза без изменения
-   preferences_version. Будущий HTTP/UI обязан отдельно инвалидировать
+   preferences_version. Будущий UI обязан отдельно инвалидировать
    кэш возможностей и видимых проекций при смене capability revision/
    релиза и перепроверять серверный список. Текущий приватный сервис
    получает фиксированный доверенный список при создании экземпляра;
-   динамический capability epoch и внешние маршруты ещё не реализованы.
+   динамический capability epoch и production-маршруты ещё не реализованы.
    Stale/invalid/unavailable ничего не записывают, ленивый INSERT не
    выполняется до принятого результата; неожиданная ошибка после записи
    целиком откатывает строку и receipt. При конфликте предложить
@@ -221,7 +219,7 @@ app-only fixtures сохранены, новая таблица проверяе
   данные; повторная миграция, чистая БД, восстановление копии с настройками;
 - A/B реальные синтетические учётки: A скрывает/меняет порядок; B не меняется;
   owner подмена, session/CSRF/Origin отказ, logout/смена аккаунта очищает,
-  отсутствует MCP-инструмент/production route;
+  отсутствует production route/registration; внутренний SDK доступ проверяется отдельно;
 - две вкладки/конкурентные разные ключи одной версии: один commit,
   один stale; точный same-key retry возвращает прежний результат, иной
   payload/операция с тем же key — 409; no-op receipt и rollback;
@@ -236,3 +234,35 @@ app-only fixtures сохранены, новая таблица проверяе
 - нативный PostgreSQL и hosted gate согласно отдельному релизу, миграция
   прав, актуальная проверяемая резервная копия. Никаких реальных данных
   или VPS до отдельной приёмки.
+
+## DEV adapter contract (not a production release)
+
+Authenticated `GET /api/account-preferences` returns the complete
+`{preferences,available_modules,navigation}` projection. Send the session
+cookie and `x-session-id`. `POST /api/account-preferences` accepts the strict
+patch contract above, including the body `key`, expected `version` and
+`changes`; standard same-origin and CSRF checks apply. HTTP 200 returns the
+stored changed/unchanged receipt, not a fresh navigation snapshot. Re-read GET
+after success before applying navigation; an exact old replay may return an
+older preference version. HTTP 409 with `status: "stale"` contains the current
+preferences; `unavailable_module` / `version_exhausted` are typed conflicts,
+while a reused key with different bytes returns an empty 409. Do not retry
+a changed intent with the old key. 400 is invalid input, 401 missing/invalid
+session, 403 forbidden. An unsupported production endpoint is absent; do not
+treat authentication or server errors as feature unavailability.
+
+The separate DEV `POST /api/account-preferences/search` accepts the existing
+search input and returns `{preferences_version,page}`. Hidden/unavailable
+sources are omitted without a domain search. It does not replace the legacy
+search route or make presentation visibility access control. UI must discard
+outdated results and separately project other views, links and navigation.
+
+When explicitly registered in an isolated DEV test, the internal SDK adapter provides `preferences_get` under
+`preferences:read` and `preferences_patch` under `preferences:write`.
+Scopes are independent of domain scopes; current grant and token permission are
+checked inside the same transaction, including receipt replay. Patch arguments
+omit the fixed action field. Fixed errors distinguish invalid input, forbidden,
+conflict, stale version and unavailable capability; re-read before retry.
+MCP audits record status/version/key, never content. This slice does not connect the adapter to the launcher or change OAuth scopes,
+production registration, grants or external MCP exposure. Domain operations and data
+are unaffected by display preferences.
