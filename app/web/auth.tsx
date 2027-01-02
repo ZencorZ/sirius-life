@@ -1,38 +1,79 @@
-import React, { useEffect, useState } from "react";
-import { csrf } from "./data";
-type Me = { login: string; sid: string; showAccess: boolean };
+import React, { useEffect, useRef, useState } from "react";
+import { csrf, resetCsrf } from "./data";
+type Me = {
+  login: string;
+  sid: string;
+  showAccess: boolean;
+  accountPreferences?: unknown;
+};
 const channel = new BroadcastChannel("life-auth");
 export function Account({
   children,
 }: {
-  children: (sid: string, showAccess: boolean) => React.ReactNode;
+  children: (
+    sid: string,
+    showAccess: boolean,
+    accountPreferences: boolean,
+  ) => React.ReactNode;
 }) {
   const [me, set] = useState<Me | null>(),
     [mode, choose] = useState("login"),
     [error, warn] = useState(""),
     [busy, lock] = useState(false);
   const [devices, list] = useState<{ id: string; last_seen: string }[]>([]);
+  const latest = useRef<{ generation: number; controller?: AbortController }>({
+    generation: 0,
+  });
+  const csrfSid = useRef<string | undefined>(undefined);
+  function observeSession(sid: string | undefined) {
+    if (csrfSid.current === sid) return;
+    csrfSid.current = sid;
+    resetCsrf();
+  }
+  function invalidate() {
+    latest.current.generation++;
+    latest.current.controller?.abort();
+  }
+  function clear() {
+    invalidate();
+    csrfSid.current = undefined;
+    resetCsrf();
+    set(null);
+    list([]);
+  }
   async function refresh() {
+    invalidate();
+    const generation = latest.current.generation,
+      controller = new AbortController();
+    latest.current.controller = controller;
+    const current = () =>
+      generation === latest.current.generation && !controller.signal.aborted;
     try {
-      const r = await fetch("/api/auth/me");
+      const r = await fetch("/api/auth/me", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!current()) return;
       if (r.status === 401) {
+        observeSession(undefined);
         set(null);
         list([]);
         return;
       }
       if (!r.ok) throw Error();
       const next = await r.json();
-      set(next);
+      if (current()) {
+        observeSession(next.sid);
+        set(next);
+      }
     } catch {
+      if (!current()) return;
+      observeSession(undefined);
       set(null);
       warn("Не удалось проверить сеанс. Обновите страницу.");
     }
   }
   useEffect(() => {
-    const clear = () => {
-      set(null);
-      list([]);
-    };
     const sync = () => {
       clear();
       void refresh();
@@ -44,6 +85,9 @@ export function Account({
     void refresh();
     return () => {
       channel.onmessage = null;
+      invalidate();
+      resetCsrf();
+      csrfSid.current = undefined;
       window.removeEventListener("life-expired", clear);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("pageshow", refresh);
@@ -80,8 +124,7 @@ export function Account({
         list(await r.json());
         return;
       }
-      list([]);
-      set(null);
+      clear();
       choose("login");
       channel.postMessage("changed");
       await refresh();
@@ -130,7 +173,7 @@ export function Account({
           )}
           {error && <small role="alert">{error}</small>}
         </div>
-        {children(me.sid, me.showAccess)}
+        {children(me.sid, me.showAccess, me.accountPreferences === true)}
       </>
     );
   const title =

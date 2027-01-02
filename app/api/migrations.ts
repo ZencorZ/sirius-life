@@ -2,7 +2,18 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Database } from "./database";
 
-const scripts = ["001.sql", "002.sql", "003.sql", "004.sql", "005.sql", "006.sql"];
+const scripts = [
+  "001.sql",
+  "002.sql",
+  "003.sql",
+  "004.sql",
+  "005.sql",
+  "006.sql",
+  "007.sql",
+  "008.sql",
+  "009.sql",
+  "010.sql",
+];
 export async function migrate(db: Database, checkOnly = false) {
   const files = await Promise.all(
     scripts.map(async (name) => {

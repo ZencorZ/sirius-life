@@ -1,0 +1,190 @@
+.preferences {
+  color: #182f3c;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.preferences header {
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.preferences h2 {
+  margin: 0 0 6px;
+}
+.preferences h3 {
+  font-size: 15px;
+  margin: 0 0 8px;
+}
+.preferences p {
+  line-height: 1.5;
+}
+.prefIntro {
+  background: linear-gradient(120deg, #edf7f1, #fff);
+}
+.prefIntro header {
+  justify-content: flex-start;
+}
+.prefIntro header svg {
+  color: #10695e;
+}
+.prefGroup {
+  border-top: 1px solid #e7efeb;
+  padding: 14px 0;
+}
+.prefGroup:last-child {
+  padding-bottom: 0;
+}
+.prefSwitch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  cursor: pointer;
+  padding: 6px 0;
+}
+.prefSwitch > span {
+  min-width: 0;
+}
+.prefSwitch input {
+  appearance: none;
+  border: 2px solid #718a85;
+  width: 48px;
+  height: 28px;
+  border-radius: 20px;
+  padding: 0;
+  flex: none;
+  position: relative;
+  background: #e2e8e5;
+  cursor: pointer;
+}
+.prefSwitch input::before {
+  content: "";
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  top: 2px;
+  left: 2px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px #18364235;
+}
+.prefSwitch input:checked {
+  background: #10695e;
+  border-color: #10695e;
+}
+.prefSwitch input:checked::before {
+  transform: translateX(20px);
+}
+.prefSwitch input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.preferences button:focus-visible,
+.prefSwitch input:focus-visible,
+.prefsNav button:focus-visible,
+.prefsMore button:focus-visible {
+  outline: 2px solid #b87d31;
+  outline-offset: 3px;
+}
+.prefUnavailable {
+  color: #65797d;
+  font-size: 13px;
+  margin: 8px 0 0;
+}
+.prefOrder {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.prefOrder li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid #e7efeb;
+}
+.prefOrder li > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.prefOrder li > span > small:first-child {
+  width: 26px;
+  height: 26px;
+  background: #e6f0eb;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+}
+.prefOrder li > div {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+.prefArrow {
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid #e0e9e4;
+}
+.prefActions > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.prefActions button {
+  justify-content: center;
+}
+.prefsMobile {
+  display: none;
+}
+.prefsMore {
+  display: none;
+}
+@media (max-width: 760px) {
+  .prefOrder li > span > small:last-child:not(:first-child) {
+    width: 100%;
+    margin-left: 34px;
+  }
+  .prefActions button {
+    width: 100%;
+  }
+  .prefsDesktop {
+    display: none;
+  }
+  .prefsMobile {
+    display: contents;
+  }
+  .prefsNav button {
+    min-width: 0;
+  }
+  .prefsMore {
+    display: flex;
+    flex-direction: column;
+    position: fixed;
+    z-index: 4;
+    left: 12px;
+    right: 12px;
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    max-height: 65vh;
+    overflow: auto;
+    background: #fff;
+    color: #182f3c;
+    border: 1px solid #dfe5e2;
+    border-radius: 19px;
+    padding: 10px;
+    box-shadow: 0 10px 24px #132f3d33;
+  }
+  .prefsMore button {
+    flex: none;
+    width: 100%;
+    text-align: left;
+  }
+}

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BookOpen, Plus } from "lucide-react";
 import {
   tones,
@@ -54,19 +54,31 @@ export function Journal({
     pending = useRef<
       { signature: string; command: JournalCommand } | undefined
     >(undefined);
+  const lifetime = useRef(new AbortController());
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, [sid]);
   const visible = [0, 3, 4].includes(page);
   async function send(path: string, body?: object) {
+    const signal = lifetime.current.signal;
+    signal.throwIfAborted();
+    const token = body ? await csrf(signal) : undefined;
+    signal.throwIfAborted();
     const response = await fetch(path, {
       method: body ? "POST" : "GET",
+      signal,
       headers: {
         "x-session-id": sid,
         ...(body && {
           "content-type": "application/json",
-          "x-csrf-token": await csrf(),
+          "x-csrf-token": token!,
         }),
       },
       body: body && JSON.stringify(body),
     });
+    signal.throwIfAborted();
     if (response.status === 401)
       window.dispatchEvent(new Event("life-expired"));
     if (!response.ok && body && [400, 404, 409].includes(response.status))
@@ -77,7 +89,9 @@ export function Journal({
           ? "Данные изменились. Сверьте черновик с сохранённой версией."
           : "Не удалось выполнить запрос.",
       );
-    return response.json();
+    const result = await response.json();
+    signal.throwIfAborted();
+    return result;
   }
   const consumed = useRef<typeof target>(undefined);
   useEffect(() => {
