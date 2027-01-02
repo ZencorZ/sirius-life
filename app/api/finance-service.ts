@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Database, Sql } from "./database";
 import { digest } from "./tokens";
+import { authorized, record, type Actor } from "./task-service";
 import {
   currencyDigits, financeCommandCanonicalBytes, localFinanceDay, parseFinanceCommand,
   type AccountBalance, type Currency, type CurrencySummary, type FinanceCommand,
@@ -16,6 +17,16 @@ type Written = { status: "accepted" | "replay"; event: FinanceEvent };
 export type FinanceWrite = Denied | Written;
 type Read<T> = Denied | ({status:"ok";version:number} & T);
 type Clock = (owner: string) => { today: string; recorded_at: string };
+export const financeScopes = Object.freeze(["finance:read","finance:write"] as const);
+export const devFinanceTimeZone = "UTC" as const;
+// 001–011 do not yet persist an owner calendar zone. DEV explicitly uses
+// UTC instead of inferring a zone from a header, browser, or request body.
+export function devFinanceClock(_owner:string) {
+  const recorded_at=new Date().toISOString();
+  return {today:recorded_at.slice(0,10),recorded_at};
+}
+type Subject = string | Actor;
+type FinanceRead<T> = Read<T>;
 type Account = { id:string;currency:Currency;opened_day:string;initial_name:string;
   name:string;archived:boolean;active_since:string };
 type EventRow = {
@@ -211,22 +222,76 @@ function receiptCollision(error:unknown) {
     "code" in error&&error.code==="23505"&&"constraint" in error&&error.constraint==="receipts_pkey";
 }
 
-/** Unregistered DEV persistence service. Future ingress must authenticate
- * owner and construct a trusted owner-zone clock, then separately enforce
- * grants/consent. No HTTP, MCP, production, bank or external-data wiring. */
+/** DEV ledger service; trusted session identity or internal verified MCP
+ * actor only. Grant and active identity stay locked in the same transaction
+ * as read/write/receipt replay and audit. No production or money movement. */
 export class FinanceService {
   constructor(private readonly db:Database,private readonly clock:Clock) {}
+  private sampleClock(owner:string):ReturnType<Clock>|undefined{
+    try{
+      const time=this.clock(owner);
+      if(!ownRecord(time,["today","recorded_at"])||!Object.hasOwn(time,"today")||!Object.hasOwn(time,"recorded_at"))throw Error();
+      localFinanceDay(time.today);
+      if(typeof time.recorded_at!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(time.recorded_at)||
+        new Date(time.recorded_at).toISOString()!==time.recorded_at)throw Error();
+      localFinanceDay(time.recorded_at.slice(0,10));
+      return {today:time.today,recorded_at:time.recorded_at};
+    }catch{return;}
+  }
+  private async withOwner<T extends {status:string}>(
+    subject:Subject,scope:typeof financeScopes[number],action:string,
+    work:(tx:Sql,owner:string,source:"web"|"mcp")=>Promise<T>,
+    command?:FinanceCommand,
+  ):Promise<T|Denied>{
+    const identity=subjectIdentity(subject);
+    if(process.env.NODE_ENV==="production"||!identity)return deny("forbidden");
+    // Match the exact immutable actor snapshot and owner used in every SQL
+    // statement, even if a trusted caller later mutates its object.
+    const {owner,actor}=identity;
+    return this.db.transaction(async tx=>{
+      if(actor){
+        const grant=await authorized(tx,actor);
+        if(!grant)return deny("forbidden");
+        if(!Array.prototype.includes.call(grant.scopes,scope)||!Array.prototype.includes.call(actor.permissions,scope)){
+          await record(tx,actor,action,"forbidden",undefined,command?.key,command?.version);
+          return deny("forbidden");
+        }
+      }
+      if(!await ownerLock(tx,owner))return deny("forbidden");
+      if(command){
+        // Same global owner/key lock as other domain services. Acquire it
+        // before the final live authorization check: waiting for a receipt
+        // must not allow an expired grant to replay or append a fact.
+        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text || $2::uuid::text,0))",[owner,command.key]);
+      }
+      if(actor){
+        const live=await authorized(tx,actor);
+        if(!live||!Array.prototype.includes.call(live.scopes,scope)||!Array.prototype.includes.call(actor.permissions,scope))
+          return deny("forbidden");
+      }
+      const result=await work(tx,owner,actor?"mcp":"web");
+      if(actor){
+        const event=(Object.hasOwn(result,"event")?(result as T&{event:FinanceEvent}).event:undefined);
+        // Status and metadata only. Never log amounts, descriptions or query contents.
+        await record(tx,actor,action,result.status,event?.id,command?.key,command?.version,event?.version);
+      }
+      return result;
+    });
+  }
   async write(owner:string,raw:unknown):Promise<FinanceWrite>{
-    if(process.env.NODE_ENV==="production"||!validId(owner))return deny("forbidden");
+    return typeof owner==="string"?this.writeFor(owner,raw):deny("forbidden");
+  }
+  async mcpWrite(actor:Actor,raw:unknown):Promise<FinanceWrite>{
+    return actor&&typeof actor==="object"?this.writeFor(actor,raw):deny("forbidden");
+  }
+  private async writeFor(subject:Subject,raw:unknown):Promise<FinanceWrite>{
+    if(process.env.NODE_ENV==="production"||!subjectIdentity(subject))return deny("forbidden");
     let command:FinanceCommand;
     try{command=parseFinanceCommand(raw);}catch{return deny("invalid_input");}
     try{
-      return await this.db.transaction(async tx=>{
-        if(!await ownerLock(tx,owner))return deny("forbidden");
-        // Existing global owner+key lock and store shared by task/recurrence/
-        // habits/preferences. Legacy journal's distinct namespace can race;
-        // receipt uniqueness aborts the entire finance transaction.
-        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text || $2::uuid::text,0))",[owner,command.key]);
+      return await this.withOwner<FinanceWrite>(subject,financeScopes[1],"finance_post",async(tx,owner,source)=>{
+        // Global owner/key lock already held by withOwner. Legacy journal's
+        // distinct namespace can race; uniqueness aborts the entire transaction.
         const hash=digest(financeCommandCanonicalBytes(command));
         const saved=(await tx.query<{payload:unknown;result:unknown}>(
           "SELECT payload,result FROM receipts WHERE owner_id=$1 AND key=$2",[owner,command.key])).rows[0];
@@ -242,15 +307,8 @@ export class FinanceService {
         if(current===MAX_VERSION)return deny("version_exhausted");
         const id=randomUUID();
         // Clock only from trusted construction, sampled once after owner lock.
-        let time:ReturnType<Clock>;
-        try{
-          time=this.clock(owner);
-          if(!ownRecord(time,["today","recorded_at"])||!Object.hasOwn(time,"today")||!Object.hasOwn(time,"recorded_at"))throw Error();
-          localFinanceDay(time.today);
-          if(typeof time.recorded_at!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(time.recorded_at)||
-            new Date(time.recorded_at).toISOString()!==time.recorded_at)throw Error();
-          localFinanceDay(time.recorded_at.slice(0,10));
-        }catch{return deny("invalid_context");}
+        const time=this.sampleClock(owner);
+        if(!time)return deny("invalid_context");
         const p=await plan(tx,owner,command,id,time.today);
         if(typeof p==="string")return deny(p);
         if(command.action==="open_account"){
@@ -259,8 +317,8 @@ export class FinanceService {
         const ownPlan=(key:keyof Plan)=>Object.hasOwn(p,key)?p[key]??null:null;
         await tx.query(`INSERT INTO finance_events(owner_id,id,version,request_key,day,recorded_at,source,action,
           account_id,currency,counter_account_id,counter_currency,related_id,related_action,name,amount_minor,counter_minor,fee_minor,memo,reason)
-          VALUES($1,$2,$3,$4,$5,$6,'web',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
-          [owner,id,current+1,command.key,effectiveDay(command,time.today),time.recorded_at,command.action,
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+          [owner,id,current+1,command.key,effectiveDay(command,time.today),time.recorded_at,source,command.action,
             ownPlan("account_id"),ownPlan("currency"),ownPlan("counter_account_id"),ownPlan("counter_currency"),
             ownPlan("related_id"),ownPlan("related_action"),...writeFields(command)]);
         await tx.query(`INSERT INTO finance_postings(owner_id,event_id,leg,account_id,currency,delta_minor,kind)
@@ -273,15 +331,20 @@ export class FinanceService {
         // Deferred DB posting-set and receipt checks before COMMIT. Any
         // failure rolls back account, event, every leg, receipt and revision.
         return {status:"accepted",event};
-      });
+      },command);
     }catch(error){if(receiptCollision(error))return deny("key_conflict");throw error;}
   }
 
-  async accounts(owner:string,input:unknown={}):Promise<Read<{accounts:AccountBalance[];more:boolean;next?:string}>> {
-    if(process.env.NODE_ENV==="production"||!validId(owner))return deny("forbidden");
+  async accounts(owner:string,input:unknown={}):Promise<Read<{accounts:AccountBalance[];more:boolean;next?:string}>>{
+    return typeof owner==="string"?this.accountsFor(owner,input):deny("forbidden");
+  }
+  async mcpAccounts(actor:Actor,input:unknown={}):Promise<Read<{accounts:AccountBalance[];more:boolean;next?:string}>>{
+    return actor&&typeof actor==="object"?this.accountsFor(actor,input):deny("forbidden");
+  }
+  private async accountsFor(subject:Subject,input:unknown):Promise<Read<{accounts:AccountBalance[];more:boolean;next?:string}>>{
+    if(process.env.NODE_ENV==="production"||!subjectIdentity(subject))return deny("forbidden");
     const page=accountPage(input);if(!page)return deny("invalid_input");
-    return this.db.transaction(async tx=>{
-      if(!await ownerLock(tx,owner))return deny("forbidden");
+    return this.withOwner<FinanceRead<{accounts:AccountBalance[];more:boolean;next?:string}>>(subject,financeScopes[0],"finance_accounts",async(tx,owner)=>{
       const version=await revision(tx,owner);
       const rows=(await tx.query<AccountBalance>(`WITH page AS MATERIALIZED (
         SELECT id,owner_id,currency,opened_day,initial_name FROM finance_accounts
@@ -300,10 +363,15 @@ export class FinanceService {
     });
   }
   async events(owner:string,input:unknown={}):Promise<Read<{events:FinanceEvent[];more:boolean;next?:number}>>{
-    if(process.env.NODE_ENV==="production"||!validId(owner))return deny("forbidden");
+    return typeof owner==="string"?this.eventsFor(owner,input):deny("forbidden");
+  }
+  async mcpEvents(actor:Actor,input:unknown={}):Promise<Read<{events:FinanceEvent[];more:boolean;next?:number}>>{
+    return actor&&typeof actor==="object"?this.eventsFor(actor,input):deny("forbidden");
+  }
+  private async eventsFor(subject:Subject,input:unknown):Promise<Read<{events:FinanceEvent[];more:boolean;next?:number}>>{
+    if(process.env.NODE_ENV==="production"||!subjectIdentity(subject))return deny("forbidden");
     const page=eventPage(input);if(!page)return deny("invalid_input");
-    return this.db.transaction(async tx=>{
-      if(!await ownerLock(tx,owner))return deny("forbidden");
+    return this.withOwner<FinanceRead<{events:FinanceEvent[];more:boolean;next?:number}>>(subject,financeScopes[0],"finance_events",async(tx,owner)=>{
       const version=await revision(tx,owner);
       const rows=(await tx.query<EventRow>(`SELECT ${eventColumns} FROM finance_events WHERE owner_id=$1 AND version>$2 ORDER BY version LIMIT $3`,[owner,page.after_version,page.limit+1])).rows;
       const slice=rows.slice(0,page.limit),more=rows.length>page.limit;
@@ -315,10 +383,15 @@ export class FinanceService {
     });
   }
   async summary(owner:string,input:unknown):Promise<Read<{summary:CurrencySummary[]}>>{
-    if(process.env.NODE_ENV==="production"||!validId(owner))return deny("forbidden");
+    return typeof owner==="string"?this.summaryFor(owner,input):deny("forbidden");
+  }
+  async mcpSummary(actor:Actor,input:unknown):Promise<Read<{summary:CurrencySummary[]}>>{
+    return actor&&typeof actor==="object"?this.summaryFor(actor,input):deny("forbidden");
+  }
+  private async summaryFor(subject:Subject,input:unknown):Promise<Read<{summary:CurrencySummary[]}>>{
+    if(process.env.NODE_ENV==="production"||!subjectIdentity(subject))return deny("forbidden");
     const range=summaryRange(input);if(!range)return deny("invalid_input");
-    return this.db.transaction(async tx=>{
-      if(!await ownerLock(tx,owner))return deny("forbidden");
+    return this.withOwner<FinanceRead<{summary:CurrencySummary[]}>>(subject,financeScopes[0],"finance_summary",async(tx,owner)=>{
       const version=await revision(tx,owner);
       // At most nine currencies * eight classes; SQL numeric SUM is exact.
       const rows=(await tx.query<{currency:Currency;kind:PostingClass;amount:string}>(`SELECT p.currency,p.kind,sum(p.delta_minor)::text AS amount
@@ -338,8 +411,43 @@ export class FinanceService {
       return {status:"ok",version,summary};
     });
   }
+  async context(owner:string):Promise<Read<{today:string}>>{
+    return typeof owner==="string"?this.contextFor(owner):deny("forbidden");
+  }
+  async mcpContext(actor:Actor):Promise<Read<{today:string}>>{
+    return actor&&typeof actor==="object"?this.contextFor(actor):deny("forbidden");
+  }
+  private async contextFor(subject:Subject):Promise<Read<{today:string}>>{
+    return this.withOwner<Read<{today:string}>>(subject,financeScopes[0],"finance_clock",async(tx,owner)=>{
+      const time=this.sampleClock(owner);
+      if(!time)return deny("invalid_context");
+      return {status:"ok",version:await revision(tx,owner),today:time.today};
+    });
+  }
 }
 
+function subjectIdentity(subject:Subject):{owner:string;actor?:Actor}|undefined{
+  if(typeof subject==="string")return validId(subject)?{owner:subject}:undefined;
+  const r=ownRecord(subject,["owner","client","grant","permissions"]);
+  if(!r||!["owner","client","grant","permissions"].every(k=>Object.hasOwn(r,k)))return;
+  if(!validId(r.owner)||typeof r.client!=="string"||!r.client.length||r.client.length>256||
+     typeof r.grant!=="string"||!r.grant.length||r.grant.length>512||
+     !Array.isArray(r.permissions)||r.permissions.length>64)return;
+  // Actual verified-token scopes are dense strings; inherited or accessor
+  // entries cannot supply an extra permission even to the internal SDK.
+  if(Reflect.ownKeys(r.permissions).length!==r.permissions.length+1)return;
+  const permissions:string[]=[];
+  for(let i=0;i<r.permissions.length;i++){
+    const d=Object.getOwnPropertyDescriptor(r.permissions,String(i));
+    if(!d||!Object.hasOwn(d,"value")||typeof d.value!=="string")return;
+    permissions.push(d.value);
+  }
+  return {owner:r.owner,actor:{owner:r.owner,client:r.client,grant:r.grant,permissions}};
+}
+/** Internal registrar receives a trusted actor; validate/copy scope claims. */
+export function financeActor(actor:Actor):Actor|undefined{
+  return actor&&typeof actor==="object"?subjectIdentity(actor)?.actor:undefined;
+}
 function ownRecord(value:unknown,keys:readonly string[]) {
   if(!value||typeof value!=="object"||![null,Object.prototype].includes(Object.getPrototypeOf(value)))return;
   for(const key of Reflect.ownKeys(value))if(typeof key!=="string"||!keys.includes(key)||!Object.hasOwn(Object.getOwnPropertyDescriptor(value,key)!,"value"))return;

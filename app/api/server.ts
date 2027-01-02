@@ -1,3 +1,4 @@
+import { financeRoutes } from "./finance-routes";
 import { HabitService } from "./habit-service";
 import { preferenceRoutes } from "./account-preferences-routes";
 import { RecurringTaskService } from "./recurring-task-service";
@@ -84,6 +85,7 @@ export async function server(path?: string | Database, proxy?: ProxyProfile, pro
   // separately reviewed candidate and has no recurring route or DB grants.
   if (process.env.NODE_ENV !== "production") {
     preferenceRoutes(app, db);
+    financeRoutes(app, db);
     const recurring = new RecurringTaskService(db);
     const habits = new HabitService(db);
     app.post("/api/habits", async (req, res) => {
